@@ -82,7 +82,7 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
         return (body, response)
     }
 
-    private static func isLocalOrigin(_ origin: URL) -> Bool {
+    static func isLocalOrigin(_ origin: URL) -> Bool {
         guard let parts = URLComponents(url: origin, resolvingAgainstBaseURL: false), parts.scheme == "http",
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil, parts.path.isEmpty,
               let host = parts.host else { return false }

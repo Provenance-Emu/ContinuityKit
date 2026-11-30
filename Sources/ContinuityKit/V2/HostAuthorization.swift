@@ -38,6 +38,7 @@ public actor ContinuityV2HostAuthorization {
         public let client: ContinuityV2AuthPeer
         public let scopes: Set<String>
         public let saveFormats: [String]
+        public let verifiedSameAccount: Bool
     }
 
     public enum Completion: Sendable {
@@ -59,11 +60,13 @@ public actor ContinuityV2HostAuthorization {
         let requested: Set<String>
         let saveFormats: [String]
         let expiresAt: Date
+        var verifiedSameAccount = false
         var decision: Decision = .awaitingSignature
     }
 
     private struct IssuedGrant {
         let grant: Grant
+        let requiresTrustedPolicy: Bool
         let expiresAt: Date
     }
 
@@ -132,7 +135,7 @@ public actor ContinuityV2HostAuthorization {
                 exchanges[authId] = exchange
                 return .needsApproval(Approval(authId: authId, client: exchange.client, scopes: exchange.requested.sorted()))
             case .grant(let allowed):
-                return try issue(authId: authId, exchange: exchange, allowed: allowed, at: time)
+                return try issue(authId: authId, exchange: exchange, allowed: allowed, at: time, requiresTrustedPolicy: true)
             }
         case .awaitingApproval(let accepted):
             guard signature == accepted else { throw Failure.denied }
@@ -173,7 +176,9 @@ public actor ContinuityV2HostAuthorization {
         guard await proof.matches(client: exchange.client, server: server, signature: signature) else { return false }
         // CloudKit suspended this actor. resolveApproval rechecks expiry, revocation
         // and pending state, and complete rechecks live host policy before issuance.
-        return resolveApproval(authId: authId, allowing: scopes)
+        guard resolveApproval(authId: authId, allowing: scopes) else { return false }
+        exchanges[authId]?.verifiedSameAccount = true
+        return true
     }
 
     /// Checks a scoped bearer grant against live policy. The same peer may hold separate app grants.
@@ -184,11 +189,11 @@ public actor ContinuityV2HostAuthorization {
         let effective: Set<String>
         switch policy(grant.client) {
         case .deny: return nil
-        case .ask: effective = grant.scopes
+        case .ask: effective = issued.requiresTrustedPolicy ? [] : grant.scopes
         case .grant(let current): effective = current.intersection(grant.scopes)
         }
         guard effective.contains(scope) else { return nil }
-        return Grant(client: grant.client, scopes: effective, saveFormats: grant.saveFormats)
+        return Grant(client: grant.client, scopes: effective, saveFormats: grant.saveFormats, verifiedSameAccount: grant.verifiedSameAccount)
     }
 
     /// Revokes all grants and exchanges for this signing identity across its apps.
@@ -213,7 +218,7 @@ public actor ContinuityV2HostAuthorization {
         grants = grants.filter { $0.value.expiresAt > time }
     }
 
-    private func issue(authId: String, exchange: Exchange, allowed: Set<String>, at time: Date) throws -> Completion {
+    private func issue(authId: String, exchange: Exchange, allowed: Set<String>, at time: Date, requiresTrustedPolicy: Bool = false) throws -> Completion {
         let scopes = exchange.requested.intersection(allowed)
         guard !scopes.isEmpty else {
             exchanges[authId] = nil
@@ -222,8 +227,8 @@ public actor ContinuityV2HostAuthorization {
         guard grants.count < 16 else { throw Failure.capacityReached }
         let token = BearerTokenValidator.mintToken()
         let expiresAt = time.addingTimeInterval(Self.tokenLifetime)
-        let grant = Grant(client: exchange.client, scopes: scopes, saveFormats: exchange.saveFormats)
-        grants[SHA256.hash(data: Data(token.utf8))] = IssuedGrant(grant: grant, expiresAt: expiresAt)
+        let grant = Grant(client: exchange.client, scopes: scopes, saveFormats: exchange.saveFormats, verifiedSameAccount: exchange.verifiedSameAccount)
+        grants[SHA256.hash(data: Data(token.utf8))] = IssuedGrant(grant: grant, requiresTrustedPolicy: requiresTrustedPolicy, expiresAt: expiresAt)
         exchanges[authId] = nil
         return .authorized(Token(token: token, scopes: scopes.sorted(), expiresAt: expiresAt))
     }

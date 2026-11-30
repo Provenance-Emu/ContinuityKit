@@ -30,6 +30,21 @@ final class V2DiscoveryRecordTests: XCTestCase {
         XCTAssertTrue(presence.origins.isEmpty)
     }
 
+    func testPublisherChunksSystemsAndTruncatesAtCharacterBoundary() throws {
+        let pid = String(repeating: "a", count: 64)
+        let systems = [String(repeating: "a", count: 240), "wii"]
+        let emoji = "👩‍🚀"
+        let title = String(repeating: "x", count: 250)
+        let record = try XCTUnwrap(ContinuityV2DiscoveryRecord(
+            app: .icube, peerID: pid, capabilities: [.handoff], systems: systems,
+            runningGame: .init(system: "wii", key: "game-1", title: title + emoji)
+        ))
+        XCTAssertEqual(record.runningGame?.title, title)
+        XCTAssertTrue(record.txtItems.contains(Data("sys1=wii".utf8)))
+        XCTAssertEqual(ContinuityV2DiscoveryRecord(txtItems: record.txtItems), record)
+        XCTAssertNil(ContinuityV2DiscoveryRecord(app: .icube, peerID: pid, systems: ["wii,gamecube"]))
+    }
+
     func testKnownDuplicatesAndGapsFailButUnknownKeysAreIgnored() throws {
         let base = try fixture("ifly")
         XCTAssertNil(ContinuityV2DiscoveryRecord(txtItems: base + [Data("app=icube".utf8)]))

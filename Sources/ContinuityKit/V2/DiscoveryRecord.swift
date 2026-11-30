@@ -30,6 +30,26 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
         public let system: String
         public let key: String
         public let title: String
+
+        public init(system: String, key: String, title: String) {
+            self.system = system
+            self.key = key
+            self.title = title
+        }
+    }
+
+    /// Constructs an advertisement for publication. The title may be shortened to fit a TXT item.
+    public init?(app: App, peerID: String, deviceType: String? = nil,
+                 capabilities: Set<Capability> = [], systems: [String] = [],
+                 catalogueVersionPrefix: String? = nil, origins: [URL] = [],
+                 runningGame: RunningGame? = nil) {
+        guard systems.allSatisfy(Self.isCompactSystem), origins.count <= 4 else { return nil }
+        let items = Self.encode(app: app, peerID: peerID, deviceType: deviceType,
+                                capabilities: capabilities, systems: systems,
+                                catalogueVersionPrefix: catalogueVersionPrefix,
+                                originStrings: origins.map(\.absoluteString), runningGame: runningGame)
+        self.init(txtItems: items)
+        guard self.deviceType == deviceType else { return nil }
     }
 
     /// Decodes individual UTF-8 TXT items before dictionary conversion can hide duplicates.
@@ -91,6 +111,14 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
 
     /// Encodes recognized fields as UTF-8 TXT items without DNS length octets.
     public var txtItems: [Data] {
+        Self.encode(app: app, peerID: peerID, deviceType: deviceType,
+                    capabilities: capabilities, systems: systems, catalogueVersionPrefix: catalogueVersionPrefix,
+                    originStrings: originStrings, runningGame: runningGame)
+    }
+
+    private static func encode(app: App, peerID: String, deviceType: String?,
+                               capabilities: Set<Capability>, systems: [String], catalogueVersionPrefix: String?,
+                               originStrings: [String], runningGame: RunningGame?) -> [Data] {
         var items = ["v=2", "app=\(app.rawValue)", "pid=\(peerID)"]
         if let deviceType { items.append("dt=\(deviceType)") }
         if !capabilities.isEmpty {
@@ -117,7 +145,12 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
             items.append("u\(index)=\(origin)")
         }
         if let runningGame {
-            items += ["gs=\(runningGame.system)", "gk=\(runningGame.key)", "gt=\(runningGame.title)"]
+            var title = "gt="
+            for character in runningGame.title {
+                guard title.utf8.count + String(character).utf8.count <= 255 else { break }
+                title.append(character)
+            }
+            items += ["gs=\(runningGame.system)", "gk=\(runningGame.key)", title]
         }
         return items.map { Data($0.utf8) }
     }

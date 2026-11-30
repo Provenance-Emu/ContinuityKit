@@ -45,6 +45,12 @@ Transcript encoding uses an ASCII domain prefix followed by fields. Each field i
 
 For pairing, the envelope and domain `pvcontinuity-pair-v2|` are reserved. The pairing profile must bind `pairId`, both peer IDs, app IDs, keys and the nonce, and prove possession of the six-digit code without exposing an offline code check. [SPAKE2](https://www.rfc-editor.org/rfc/rfc9382.html) is one candidate for review. The code proof, identity-signature bytes and mutual confirmation need their own agreed vectors before enabling `codePairing`. Same-owner proof and authenticated TLS also need separate profiles. Fixtures for the envelope do not advertise any of these features.
 
+### Private CloudKit account proof
+
+On an authenticated, encrypted connection, a client may publish its signature over the current auth transcript to the shared container's private database. Use the default zone, record type `ContinuityAccountProof`, a Bytes field named `signature`, and record name `continuity-<client app>-<client pid>-<server app>-<server pid>`. The client signs with its own installation key. Reusing the slot bounds storage per pair. A concurrent exchange may replace the signature and require interactive approval.
+
+The host first verifies the signature over its live challenge. Only while that challenge awaits approval may it fetch the record by ID and compare the signature. A match allows the host's configured same-account scopes for this exchange. Expiry, denial, revocation and disabled sharing continue to apply. An unavailable database, missing record or mismatched signature leaves pairing available. Clear grants and challenges on account changes. Enable the feature only on an authenticated transport and after deploying the record type in the shared container. The private record contains no account name or bearer credential.
+
 ### Catalogue, transfers and continue
 
 | Request | Scope | Response |

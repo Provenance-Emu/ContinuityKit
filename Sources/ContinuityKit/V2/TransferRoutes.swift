@@ -22,7 +22,20 @@ public actor ContinuityV2TransferRoutes {
         let token: SHA256Digest
         let game: String
     }
+    private enum Origin {
+        case library
+        case session(UUID)
+
+        var scope: String {
+            switch self {
+            case .library: return "copy"
+            case .session: return "continue"
+            }
+        }
+    }
+
     private struct Approved {
+        let origin: Origin
         let transfer: ContinuityV2HostedTransfer
         let expires: ContinuousClock.Instant
     }
@@ -30,10 +43,14 @@ public actor ContinuityV2TransferRoutes {
     private let authorization: ContinuityV2HostAuthorization
     private let sharingEnabled: @Sendable () -> Bool
     private let sharesBIOS: @Sendable () -> Bool
+    private let sessions: (any ContinuityV2SessionProviding)?
+    private var mintInProgress = false
     private var approved: [Key: Approved] = [:]
 
     public init(provider: any ContinuityV2TransferProviding, authorization: ContinuityV2HostAuthorization,
-                sharingEnabled: @escaping @Sendable () -> Bool, sharesBIOS: @escaping @Sendable () -> Bool = { false }) {
+                sharingEnabled: @escaping @Sendable () -> Bool, sharesBIOS: @escaping @Sendable () -> Bool = { false },
+                sessions: (any ContinuityV2SessionProviding)? = nil) {
+        self.sessions = sessions
         self.provider = provider
         self.authorization = authorization
         self.sharingEnabled = sharingEnabled
@@ -41,17 +58,19 @@ public actor ContinuityV2TransferRoutes {
     }
 
     public func handle(_ request: ContinuityV2Request) async -> ContinuityV2Response {
-        guard sharingEnabled() else { return .error(404, "sharing disabled") }
-        guard request.method == "GET", let game = request.query["key"], !game.isEmpty else { return .error(400, "game key required") }
         guard let header = request.header("Authorization"), header.hasPrefix("Bearer ") else { return .error(401, "token required") }
         let token = String(header.dropFirst(7))
-        guard await authorization.authorize(token: token, requiring: "copy") != nil else { return .error(403, "copy access required") }
-        guard await provider.isShared(key: game) else { return .error(404, "game unavailable") }
-        guard let grant = await authorization.authorize(token: token, requiring: "copy"), sharingEnabled() else { return .error(403, "access revoked") }
-        let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: game)
         approved = approved.filter { $0.value.expires > .now }
+        if request.path == "/continuity/v2/session" || request.path == "/continuity/v2/session/mint" {
+            return await session(request, token: token)
+        }
+        guard request.method == "GET", let game = request.query["key"], !game.isEmpty else { return .error(400, "game key required") }
+        let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: game)
         switch request.path {
         case "/continuity/v2/manifest":
+            guard sharingEnabled() else { return .error(404, "sharing disabled") }
+            guard let grant = await authorization.authorize(token: token, requiring: "copy") else { return .error(403, "copy access required") }
+            guard await provider.isShared(key: game) else { return .error(404, "game unavailable") }
             var include = Set((request.query["include"] ?? "").split(separator: ",").map(String.init))
             include.formIntersection(["saves", "bios", "extras"])
             if !grant.scopes.contains("saves") { include.remove("saves") }
@@ -66,14 +85,21 @@ public actor ContinuityV2TransferRoutes {
                       result.manifest.files.allSatisfy({ allowed($0.kind, include: include, grant: current) }),
                       await provider.isShared(key: game), sharingEnabled() else { return .error(403, "access revoked") }
                 guard approved[key] != nil || approved.count < 128 else { return .error(429, "too many active transfers") }
-                approved[key] = Approved(transfer: result, expires: .now.advanced(by: .seconds(3600)))
+                approved[key] = Approved(origin: .library, transfer: result, expires: .now.advanced(by: .seconds(3600)))
                 return .json(try JSONEncoder().encode(result.manifest), headers: ["Cache-Control": "private, no-store"])
             } catch { return .error(500, "manifest unavailable") }
         case "/continuity/v2/file":
-            guard let path = request.query["path"], let transfer = approved[key]?.transfer,
-                  let descriptor = transfer.manifest.files.first(where: { $0.path == path }),
-                  allowed(descriptor.kind, include: ["saves", "bios", "extras"], grant: grant),
-                  let url = transfer.files[path], sharingEnabled() else { return .error(404, "file unavailable") }
+            guard let path = request.query["path"], let issued = approved[key],
+                  let descriptor = issued.transfer.manifest.files.first(where: { $0.path == path }),
+                  let url = issued.transfer.files[path] else { return .error(404, "file unavailable") }
+            let available: Bool
+            switch issued.origin {
+            case .library: available = await provider.isShared(key: game) && sharingEnabled()
+            case .session(let id): available = await sessions?.currentSession()?.id == id
+            }
+            guard available, let grant = await authorization.authorize(token: token, requiring: issued.origin.scope),
+                  allowed(descriptor.kind, include: ["saves", "bios", "extras"], grant: grant)
+            else { return .error(403, "access revoked") }
             guard let size = Int64(exactly: descriptor.sizeBytes),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
@@ -90,6 +116,42 @@ public actor ContinuityV2TransferRoutes {
             return .init(status: 200, headers: headers, body: .file(url, offset: 0, length: size))
         default: return .error(404, "unknown route")
         }
+    }
+
+    private struct MintRequest: Decodable { let key: String }
+
+    private func session(_ request: ContinuityV2Request, token: String) async -> ContinuityV2Response {
+        guard let grant = await authorization.authorize(token: token, requiring: "continue") else { return .error(403, "continue access required") }
+        guard let sessions, let active = await sessions.currentSession() else { return .error(404, "no active session") }
+        if request.path == "/continuity/v2/session" {
+            guard request.method == "GET" else { return .error(405, "GET required") }
+            guard await authorization.authorize(token: token, requiring: "continue") != nil else { return .error(403, "access revoked") }
+            return encoded(active.description)
+        }
+        guard request.method == "POST" else { return .error(405, "POST required") }
+        guard let data = request.body, let body = try? JSONDecoder().decode(MintRequest.self, from: data),
+              body.key == active.description.key else { return .error(409, "session changed") }
+        let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: body.key)
+        guard !mintInProgress, approved[key] != nil || approved.count < 128 else { return .error(429, "mint busy") }
+        mintInProgress = true
+        defer { mintInProgress = false }
+        do {
+            guard let transfer = try await sessions.mint(active, grant: grant),
+                  transfer.manifest.key == body.key, transfer.manifest.identity == active.description.identity,
+                  transfer.manifest.files.first?.kind == "game",
+                  await sessions.currentSession()?.id == active.id else { return .error(409, "session changed") }
+            guard let current = await authorization.authorize(token: token, requiring: "continue"),
+                  transfer.manifest.files.allSatisfy({ file in
+                      allowed(file.kind, include: ["saves"], grant: current) && transfer.files[file.path]?.isFileURL == true
+                  }) else { return .error(403, "access revoked") }
+            approved[key] = Approved(origin: .session(active.id), transfer: transfer, expires: .now.advanced(by: .seconds(3600)))
+            return encoded(transfer.manifest)
+        } catch { return .error(500, "session unavailable") }
+    }
+
+    private func encoded(_ body: some Encodable) -> ContinuityV2Response {
+        guard let data = try? JSONEncoder().encode(body) else { return .error(500, "encoding failed") }
+        return .json(data, headers: ["Cache-Control": "private, no-store"])
     }
 
     private func allowed(_ kind: String, include: Set<String>, grant: ContinuityV2HostAuthorization.Grant) -> Bool {

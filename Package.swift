@@ -33,7 +33,8 @@ let sourceTargets: [Target] = [
     module(.target(
         name: "ContinuityKit",
         dependencies: [
-            .product(name: "ZIPFoundation", package: "ZIPFoundation")
+            .product(name: "ZIPFoundation", package: "ZIPFoundation"),
+            .product(name: "SRP", package: "swift-srp")
         ]
     )),
     module(.target(
@@ -77,7 +78,8 @@ let package = Package(
     ],
     dependencies: buildFromSource ? [
         // .iflypkg archives (share-sheet / AirDrop transport). Same pin as the app.
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", .upToNextMajor(from: "0.9.20"))
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", .upToNextMajor(from: "0.9.20")),
+        .package(url: "https://github.com/adam-fowler/swift-srp.git", exact: "2.4.1")
     ] : [],
     targets: buildFromSource ? sourceTargets : binaryTargets,
     swiftLanguageModes: [.v6]

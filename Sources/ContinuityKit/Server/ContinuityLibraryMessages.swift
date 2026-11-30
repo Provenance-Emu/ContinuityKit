@@ -5,9 +5,8 @@ import Foundation
 @frozen public enum ContinuityLibraryMessages {
     /// Carries name + publicKey up front so an undecided host can prompt
     /// ("X wants to browse…") and, on Share Everything, TOFU-trust the peer
-    /// without another round trip. `icloudHash` (additive, optional) is the
-    /// sender's ContinuityICloudHash — when it matches the host's own, the
-    /// host may skip the consent prompt (same-iCloud auto-trust).
+    /// without another round trip. Older peers may supply a discovery hint in
+    /// `icloudHash`. Hosts require independent authorization for this key.
     public struct AuthStartRequest: Codable, Sendable {
         public var peerId: String
         public var name: String

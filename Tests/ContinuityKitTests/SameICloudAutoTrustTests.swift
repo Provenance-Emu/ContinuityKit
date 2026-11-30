@@ -3,13 +3,7 @@ import XCTest
 @testable import ContinuityKit
 import ContinuityKitTesting
 
-/// Same-iCloud auto-trust: a peer whose AuthStartRequest carries the host's
-/// own `ic` hash gets a token WITHOUT the consent prompt, and lands trusted
-/// with an `.everything` grant. Deny still wins; a wrong hash still prompts;
-/// a host with no iCloud hash of its own never shortcuts.
-///
-/// Fixtures (`MockBrowseApprover`, `MockLibraryProvider`, `libraryTestTempJSON`)
-/// are shared with `LibraryServerAuthTests` — same directory, file scope.
+/// A discovery hint can never grant a peer access to the host library.
 final class SameICloudAutoTrustTests: XCTestCase {
     static let manifest = ContinuityLibraryManifest(
         peerId: "host-id", deviceName: "Host", games: [])
@@ -77,10 +71,8 @@ final class SameICloudAutoTrustTests: XCTestCase {
         return (response?.status ?? -1, data)
     }
 
-    /// INVARIANT: a matching hash + a valid signature mints a token with no
-    /// prompt, TOFU-trusts the peer, and stores an `.everything` grant.
-    func testMatchingICloudHashSkipsPromptTrustsAndGrantsEverything() async throws {
-        let approver = MockBrowseApprover(decision: .dontShare)  // must NOT be consulted
+    func testMatchingICloudHashRequiresIndependentConsent() async throws {
+        let approver = MockBrowseApprover(decision: .dontShare)
         let trust = FileTrustStore(fileURL: libraryTestTempJSON("ic-trust"))
         let grants = FileLibraryGrantStore(fileURL: libraryTestTempJSON("ic-grants"))
         let (server, registrar) = await makeServer(
@@ -91,17 +83,11 @@ final class SameICloudAutoTrustTests: XCTestCase {
         let result = try await runAuth(
             server: server, registrar: registrar, client: client, icloudHash: Self.hostHash)
 
-        // Token immediately — no 202 consent round, approver untouched.
-        XCTAssertEqual(result.status, 200)
-        let token = try JSONDecoder().decode(
-            ContinuityLibraryMessages.LibraryTokenResponse.self, from: result.body ?? Data())
-        XCTAssertFalse(token.libraryToken.isEmpty)
-        XCTAssertTrue(approver.promptedNames.isEmpty)
+        XCTAssertEqual(result.status, 202)
         let storedGrant = await grants.grant(forPeerId: client.id)
-        XCTAssertEqual(storedGrant, .everything)
+        XCTAssertNotEqual(storedGrant, .everything)
         let trusted = await trust.peer(withId: client.id)
-        XCTAssertNotNil(trusted)
-        XCTAssertEqual(trusted?.publicKey, client.publicKeyData)
+        XCTAssertNil(trusted)
     }
 
     /// INVARIANT 1: the shortcut runs strictly AFTER signature verification —

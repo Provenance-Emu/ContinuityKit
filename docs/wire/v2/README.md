@@ -30,6 +30,13 @@ All protected routes use `Authorization: Bearer <token>`. Tokens are opaque, pee
 
 ### Auth and pairing
 
+Hosts apply the following access order when sharing is enabled. An explicit denial wins. A previously presented credential that fails validation returns an error and cannot fall back to anonymous access.
+
+1. A verified device belonging to the same Apple account may use the scopes enabled by its host. A Bonjour name, account hint or self-declared identifier carries no authority.
+2. When the host allows LAN browsing, an unauthenticated client on a transport-verified local network may request the shared catalogue and artwork. Omit private metadata. Copy, saves and control require separate grants.
+3. When additional authorization is needed, offer **Pair with PIN**. The host displays the short-lived code. Bind the resulting grant to that client and the approved scopes.
+4. Offer **Use access token** for hosts that issue tokens, including ECS. Store the credential against the issuing origin. Rejected or expired credentials require explicit replacement or removal.
+
 A peer object contains `pid`, `app`, `name` and `publicKey`. Derive and verify each PID from its key, and reject a key that conflicts with a trusted identity. Trust is stored per device key. Grants are scoped by remote app within the serving app. Keep approval and capability checks local to the host.
 
 | Request | Body | Success |

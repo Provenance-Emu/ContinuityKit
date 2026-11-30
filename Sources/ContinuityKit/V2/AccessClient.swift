@@ -1,0 +1,98 @@
+import Foundation
+
+/// Client for one selected peer. Its transport owns a single peer connection and
+/// must neither follow redirects nor route a request through a different peer.
+public struct ContinuityV2AccessClient: Sendable {
+    public protocol Connection: Sendable {
+        /// Send over the selected LAN connection. PIN pairing authenticates its
+        /// own messages and can use the listener's plaintext pairing routes.
+        func sendPairing(_ request: ContinuityV2Request) async throws -> ContinuityResponse
+        /// Authenticate the encrypted connection to this exact host public key
+        /// before transmitting, including on reconnection.
+        func sendAuthenticated(_ request: ContinuityV2Request, peer: ContinuityV2AuthPeer) async throws -> ContinuityResponse
+    }
+
+    public enum Failure: Error { case unexpectedPeer, expired, invalidResponse, pairingRequired, httpStatus(Int) }
+    private struct PairStart: Encodable { let client: ContinuityV2AuthPeer }
+    private struct PairComplete: Encodable { let pairId: String; let response: ContinuityV2PINPairing.Response }
+    private struct AuthStart: Encodable { let client: ContinuityV2AuthPeer; let scopes: [String]; let saveFormats: [String] }
+    private struct AuthComplete: Encodable { let authId: String; let clientSignature: Data; let sameOwner: Bool }
+
+    private let connection: any Connection
+    private let identity: ContinuityPeerIdentity
+    private let client: ContinuityV2AuthPeer
+    private let remoteID: String
+    private let remoteApp: ContinuityV2DiscoveryRecord.App
+
+    public init(connection: any Connection, identity: ContinuityPeerIdentity, app: ContinuityV2DiscoveryRecord.App,
+                remote: ContinuityV2DiscoveryRecord) {
+        self.connection = connection
+        self.identity = identity
+        self.remoteID = remote.peerID
+        self.remoteApp = remote.app
+        client = .init(pid: ContinuityV2AuthPeer.peerID(for: identity.publicKeyData), app: app.rawValue,
+                       name: identity.name, publicKey: identity.publicKeyData)
+    }
+
+    /// Call from the user's pair action. The PIN is entered on this device.
+    public func pair(enterPIN: @Sendable (String) async throws -> String) async throws -> ContinuityV2AuthPeer {
+        let start = try request("pair/start", PairStart(client: client))
+        let challenge: ContinuityV2PINPairing.Challenge = try decode(await connection.sendPairing(start))
+        try validate(challenge.server)
+        guard challenge.expiresAt > Date() else { throw Failure.expired }
+        let pin = try await enterPIN(challenge.server.name)
+        try Task.checkCancellation()
+        guard challenge.expiresAt > Date() else { throw Failure.expired }
+        let exchange = try ContinuityV2PINPairing.Client(pin: pin, client: client, identity: identity, challenge: challenge)
+        let complete = try request("pair/complete", PairComplete(pairId: challenge.id, response: exchange.response))
+        let confirmation: ContinuityV2PINPairing.Confirmation = try decode(await connection.sendPairing(complete))
+        try exchange.verify(confirmation)
+        return challenge.server
+    }
+
+    public func authorize(peer: ContinuityV2AuthPeer, scopes: Set<String>, saveFormats: Set<String> = [],
+                          accountProof: ContinuityV2PrivateAccountProof? = nil) async throws -> ContinuityV2HostAuthorization.Token {
+        try validate(peer)
+        let requested = scopes.sorted(), formats = saveFormats.sorted()
+        let start = try request("auth/start", AuthStart(client: client, scopes: requested, saveFormats: formats))
+        let challenge: ContinuityV2HostAuthorization.Challenge = try decode(await connection.sendAuthenticated(start, peer: peer))
+        try validate(challenge.server)
+        guard challenge.server.publicKey == peer.publicKey else { throw Failure.unexpectedPeer }
+        guard challenge.expiresAt > Date() else { throw Failure.expired }
+        let transcript = try ContinuityV2AuthTranscript(authID: challenge.authId, client: client, server: challenge.server,
+                                                       nonce: challenge.nonce, scopes: requested, saveFormats: formats)
+        var sameOwner = false
+        if let accountProof {
+            do {
+                try await accountProof.publish(challenge: challenge, localIdentity: identity, app: client.app,
+                                               scopes: requested, saveFormats: formats)
+                sameOwner = true
+            } catch { try Task.checkCancellation() }
+        }
+        try Task.checkCancellation()
+        let complete = try request("auth/complete", AuthComplete(authId: challenge.authId,
+                                   clientSignature: identity.signingKey.signature(for: transcript.bytes), sameOwner: sameOwner))
+        let token: ContinuityV2HostAuthorization.Token = try decode(await connection.sendAuthenticated(complete, peer: peer))
+        guard !token.token.isEmpty, token.expiresAt > Date(), Set(token.scopes).isSubset(of: scopes) else { throw Failure.invalidResponse }
+        return token
+    }
+
+    private func validate(_ peer: ContinuityV2AuthPeer) throws {
+        guard peer.app == remoteApp.rawValue, peer.pid == remoteID, peer.publicKey.count == 32,
+              peer.pid == ContinuityV2AuthPeer.peerID(for: peer.publicKey) else { throw Failure.unexpectedPeer }
+    }
+
+    private func request(_ route: String, _ body: some Encodable) throws -> ContinuityV2Request {
+        .init(method: "POST", path: "/continuity/v2/" + route, headers: ["Content-Type": "application/json"],
+              body: try JSONEncoder().encode(body))
+    }
+
+    private func decode<T: Decodable>(_ response: ContinuityResponse) throws -> T {
+        if response.status == 401 { throw Failure.pairingRequired }
+        guard response.status == 200 else { throw Failure.httpStatus(response.status) }
+        guard response.body.count <= 16 * 1024 else { throw Failure.invalidResponse }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(T.self, from: response.body)
+    }
+}

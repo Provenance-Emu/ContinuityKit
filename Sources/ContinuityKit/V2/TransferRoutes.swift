@@ -6,7 +6,15 @@ import Foundation
 public struct ContinuityV2HostedTransfer: Sendable {
     public let manifest: ContinuityV2TransferManifest
     public let files: [String: URL]
-    public init(manifest: ContinuityV2TransferManifest, files: [String: URL]) {
+    private final class SnapshotLifetime: Sendable {
+        let cleanup: @Sendable () -> Void
+        init(_ cleanup: @escaping @Sendable () -> Void) { self.cleanup = cleanup }
+        deinit { cleanup() }
+    }
+    private let lifetime: SnapshotLifetime?
+
+    public init(manifest: ContinuityV2TransferManifest, files: [String: URL], cleanup: (@Sendable () -> Void)? = nil) {
+        self.lifetime = cleanup.map(SnapshotLifetime.init)
         self.manifest = manifest
         self.files = files
     }

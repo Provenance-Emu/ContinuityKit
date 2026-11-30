@@ -5,14 +5,16 @@ discovery and library browse. Used by iFly; documented with the other shared pac
 [wiki.provenance-emu.com/help/shared-frameworks](https://wiki.provenance-emu.com/help/shared-frameworks#continuitykit).
 
 ```swift
-.package(url: "https://github.com/Provenance-Emu/ContinuityKit.git", .upToNextMajor(from: "1.0.1"))
+.package(url: "https://github.com/Provenance-Emu/ContinuityKit.git", .upToNextMajor(from: "1.0.3"))
 ```
 
 Two products: `ContinuityKit`, and `ContinuityKitTesting` with support code for a
 consumer's tests. Run `swift test` to verify the package.
 
-This is distinct from [PVContinuity](https://github.com/Provenance-Emu/PVContinuity),
-which iCube uses: their APIs and wire protocols differ.
+iFly uses ContinuityKit 1.x, and iCube uses PVContinuity 1.x. Provenance implements
+both peer protocols in its own PVLibrarySharing package. The proposed shared destination
+is ContinuityKit v2. Keep publishing PVContinuity for iCube until its migration is complete.
+[Three-app migration design](https://github.com/Provenance-Emu/Provenance/blob/develop/docs/superpowers/specs/2026-11-25-one-continuity-package-design.md).
 
 ## Prebuilt XCFrameworks
 

@@ -81,6 +81,15 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         throw lastError ?? NWError.posix(.EADDRNOTAVAIL)
     }
 
+    /// Publish or withdraw the record on the bound listener. A restarted listener
+    /// must receive a fresh record, whose origins can then include its new port.
+    public func advertise(_ record: ContinuityV2DiscoveryRecord?, serviceName: String) throws {
+        try queue.sync {
+            guard let listener else { throw NWError.posix(.ENOTCONN) }
+            listener.service = record?.bonjourService(name: serviceName)
+        }
+    }
+
     public func stop() {
         queue.sync {
             listener?.cancel()

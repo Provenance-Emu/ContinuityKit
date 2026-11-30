@@ -24,6 +24,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     static let idleTimeout: TimeInterval = 30
 
     public let name: String
+    private let allowsAnonymousBrowse: @Sendable () -> Bool
     private let tlsIdentity: sec_identity_t?
     private let handler: ContinuityV2RequestHandler
     private let interfaces: @Sendable () -> [LocalInterfaceAddress]
@@ -43,10 +44,12 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     public init(
         name: String,
         tlsIdentity: sec_identity_t? = nil,
+        allowsAnonymousBrowse: @escaping @Sendable () -> Bool = { false },
         interfaces: @escaping @Sendable () -> [LocalInterfaceAddress] = { LANFilter.currentInterfaces() },
         onUnexpectedStop: (@Sendable () -> Void)? = nil,
         handler: @escaping ContinuityV2RequestHandler
     ) {
+        self.allowsAnonymousBrowse = allowsAnonymousBrowse
         self.tlsIdentity = tlsIdentity
         self.name = name
         self.handler = handler
@@ -226,6 +229,13 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             let body = needed > 0 ? Data(buffer.prefix(needed)) : nil
             let leftover = Data(buffer.dropFirst(needed))
             let request = HTTP1.request(head: head, body: body, remoteAddress: Self.remoteAddress(of: connection)?.unmapped.text)
+            let browse = request.method == "GET" && [
+                "/continuity/v2/catalog", "/continuity/v2/art"
+            ].contains(request.path)
+            if browse, request.header("Authorization") == nil, !allowsAnonymousBrowse() {
+                send(.error(401, "pairing required"), on: connection, keepAlive: false)
+                return
+            }
             // The cleartext listener serves discovery, public browsing and the PIN
             // exchange. Protect bearer credentials and private operations with TLS.
             if tlsIdentity == nil {

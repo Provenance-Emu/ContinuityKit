@@ -5,7 +5,7 @@ import XCTest
 
 final class V2LANListenerTests: XCTestCase {
     func testPublicReadReachesHandlerAndPrivateRouteRequiresTLS() async throws {
-        let listener = ContinuityV2LANListener(name: "Continuity test") { request in
+        let listener = ContinuityV2LANListener(name: "Continuity test", allowsAnonymousBrowse: { true }) { request in
             .json(Data((request.remoteAddress ?? "").utf8))
         }
         let port = try await listener.start(firstPort: UInt16.random(in: 41000...49000))

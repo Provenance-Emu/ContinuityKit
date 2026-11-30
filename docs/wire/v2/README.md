@@ -47,6 +47,12 @@ The PIN profile uses SRP-6a with the RFC 5054 3072-bit group, SHA-256, a 32-byte
 
 The binding is UTF-8 `pvcontinuity-pair-v2|` followed by the auth transcript above using the pairing UUID as authId and empty scopes and formats. The SRP username is padded Base64 of SHA-256(binding). The challenge contains `id`, `nonce`, `server`, `salt` and `publicValue` (B). The client sends `publicValue` (A), `proof` (M1) and its Ed25519 signature over binding || M1. The host verifies both, then returns `proof` (M2) and its signature over binding || M1 || M2. The client verifies both before remembering the host key. Pairing establishes identities. The host separately decides which scopes to grant in auth. Advertise codePairing only after wiring both confirmation and scoped authorization in the app.
 
+### Private CloudKit account proof
+
+On an authenticated, encrypted connection, a client may publish its signature over the current auth transcript to the shared container's private database. Use the default zone, record type `ContinuityAccountProof`, a Bytes field named `signature`, and record name `continuity-<client app>-<client pid>-<server app>-<server pid>`. The client signs with its own installation key. Reusing the slot bounds storage per pair. A concurrent exchange may replace the signature and require interactive approval.
+
+The host first verifies the signature over its live challenge. Only while that challenge awaits approval may it fetch the record by ID and compare the signature. A match allows the host's configured same-account scopes for this exchange. Expiry, denial, revocation and disabled sharing continue to apply. An unavailable database, missing record or mismatched signature leaves pairing available. Clear grants and challenges on account changes. Enable the feature only on an authenticated transport and after deploying the record type in the shared container. The private record contains no account name or bearer credential.
+
 ### Catalogue, transfers and continue
 
 | Request | Scope | Response |

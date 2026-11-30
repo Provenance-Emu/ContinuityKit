@@ -161,6 +161,21 @@ public actor ContinuityV2HostAuthorization {
         return true
     }
 
+    /// Attempt automatic approval only after verifying the peer's signature and the
+    /// transport's server identity. The host supplies its enabled same-account scopes.
+    /// A false result leaves the ordinary PIN approval path available.
+    public func resolveSameAccount(
+        authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
+    ) async -> Bool {
+        prune(at: now())
+        guard !scopes.isEmpty, let exchange = exchanges[authId],
+              case .awaitingApproval(let signature) = exchange.decision else { return false }
+        guard await proof.matches(client: exchange.client, server: server, signature: signature) else { return false }
+        // CloudKit suspended this actor. resolveApproval rechecks expiry, revocation
+        // and pending state, and complete rechecks live host policy before issuance.
+        return resolveApproval(authId: authId, allowing: scopes)
+    }
+
     /// Checks a scoped bearer grant against live policy. The same peer may hold separate app grants.
     public func authorize(token: String, requiring scope: String) -> Grant? {
         prune(at: now())
@@ -185,6 +200,12 @@ public actor ContinuityV2HostAuthorization {
     public func revoke(peerIDs: Set<String>) {
         exchanges = exchanges.filter { !peerIDs.contains($0.value.client.pid) }
         grants = grants.filter { !peerIDs.contains($0.value.grant.client.pid) }
+    }
+
+    /// Call on CKAccountChanged and when disabling sharing or replacing the listener.
+    public func revokeAll() {
+        exchanges.removeAll()
+        grants.removeAll()
     }
 
     private func prune(at time: Date) {

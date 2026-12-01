@@ -166,6 +166,8 @@ public actor ContinuityV2HostAuthorization {
     /// Attempt automatic approval only after verifying the peer's signature and the
     /// transport's server identity. The host supplies its enabled same-account scopes.
     /// A false result leaves the ordinary PIN approval path available.
+    /// Hosts using a fixed snapshot must revoke all exchanges and grants when settings change.
+    @available(*, deprecated, message: "Pass a closure that reads current same-account scopes when settings can change.")
     public func resolveSameAccount(
         authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
     ) async -> Bool {

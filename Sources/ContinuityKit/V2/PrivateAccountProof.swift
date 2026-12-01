@@ -25,9 +25,9 @@ public struct ContinuityV2PrivateAccountProof: Sendable {
     }
 
     /// Return the exact signed proof stored in CloudKit for the wire completion.
-    func publishSignature(
+    public func publishSignature(
         challenge: ContinuityV2HostAuthorization.Challenge, localIdentity: ContinuityPeerIdentity,
-        app: String, scopes: [String], saveFormats: [String]
+        app: String, scopes: [String], saveFormats: [String] = []
     ) async throws -> Data {
         guard challenge.expiresAt > Date() else { throw ContinuityV2HostAuthorization.Failure.challengeExpired }
         let key = localIdentity.publicKeyData

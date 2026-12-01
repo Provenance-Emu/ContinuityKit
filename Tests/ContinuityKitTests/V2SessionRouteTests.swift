@@ -43,7 +43,7 @@ final class V2SessionRouteTests: XCTestCase {
             return XCTFail("Expected session grant")
         }
         let game = OfferedGame()
-        let routes = ContinuityV2TransferRoutes(provider: game, authorization: auth, sharingEnabled: { false }, sessions: game)
+        let routes = ContinuityV2TransferRoutes(provider: game, authorization: auth, sharingEnabled: { false }, sessions: game, sessionSharingEnabled: { true })
         let headers = ["Authorization": "Bearer " + grant.token]
         let mint = ContinuityV2Request(method: "POST", path: "/continuity/v2/session/mint", headers: headers, body: Data(#"{"key":"disc"}"#.utf8))
         await game.restart(changeWhileMinting: true)

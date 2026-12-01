@@ -15,6 +15,36 @@ public enum ContinuityV2PINPairing {
         public let server: ContinuityV2AuthPeer
         public let salt: Data
         public let publicValue: Data
+
+        init(id: String, expiresAt: Date, nonce: Data, server: ContinuityV2AuthPeer, salt: Data, publicValue: Data) {
+            self.id = id
+            self.expiresAt = expiresAt
+            self.nonce = nonce
+            self.server = server
+            self.salt = salt
+            self.publicValue = publicValue
+        }
+
+        public init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let date = try fields.decode(String.self, forKey: .expiresAt)
+            guard let expiry = ISO8601DateFormatter().date(from: date) else {
+                throw DecodingError.dataCorruptedError(forKey: .expiresAt, in: fields, debugDescription: "Expected ISO 8601 expiry")
+            }
+            try self.init(id: fields.decode(String.self, forKey: .id), expiresAt: expiry,
+                          nonce: fields.decode(Data.self, forKey: .nonce), server: fields.decode(ContinuityV2AuthPeer.self, forKey: .server),
+                          salt: fields.decode(Data.self, forKey: .salt), publicValue: fields.decode(Data.self, forKey: .publicValue))
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var fields = encoder.container(keyedBy: CodingKeys.self)
+            try fields.encode(id, forKey: .id)
+            try fields.encode(ISO8601DateFormatter().string(from: expiresAt), forKey: .expiresAt)
+            try fields.encode(nonce, forKey: .nonce)
+            try fields.encode(server, forKey: .server)
+            try fields.encode(salt, forKey: .salt)
+            try fields.encode(publicValue, forKey: .publicValue)
+        }
     }
 
     public struct Response: Codable, Sendable {

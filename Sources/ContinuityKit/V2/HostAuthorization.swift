@@ -59,11 +59,13 @@ public actor ContinuityV2HostAuthorization {
         let requested: Set<String>
         let saveFormats: [String]
         let expiresAt: Date
+        var accountScopes: (@Sendable () -> Set<String>)?
         var decision: Decision = .awaitingSignature
     }
 
     private struct IssuedGrant {
         let grant: Grant
+        let accountScopes: (@Sendable () -> Set<String>)?
         let expiresAt: Date
     }
 
@@ -167,13 +169,23 @@ public actor ContinuityV2HostAuthorization {
     public func resolveSameAccount(
         authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
     ) async -> Bool {
+        await resolveSameAccount(authId: authId, proof: proof, allowing: { scopes })
+    }
+
+    public func resolveSameAccount(
+        authId: String, proof: ContinuityV2PrivateAccountProof,
+        allowing accountScopes: @escaping @Sendable () -> Set<String>
+    ) async -> Bool {
         prune(at: now())
-        guard !scopes.isEmpty, let exchange = exchanges[authId],
+        guard let exchange = exchanges[authId], !exchange.requested.isDisjoint(with: accountScopes()),
               case .awaitingApproval(let signature) = exchange.decision else { return false }
         guard await proof.matches(client: exchange.client, server: server, signature: signature) else { return false }
         // CloudKit suspended this actor. resolveApproval rechecks expiry, revocation
         // and pending state, and complete rechecks live host policy before issuance.
-        return resolveApproval(authId: authId, allowing: scopes)
+        let allowed = exchange.requested.intersection(accountScopes())
+        guard !allowed.isEmpty, resolveApproval(authId: authId, allowing: allowed) else { return false }
+        exchanges[authId]?.accountScopes = accountScopes
+        return true
     }
 
     /// Checks a scoped bearer grant against live policy. The same peer may hold separate app grants.
@@ -187,8 +199,9 @@ public actor ContinuityV2HostAuthorization {
         case .ask: effective = grant.scopes
         case .grant(let current): effective = current.intersection(grant.scopes)
         }
-        guard effective.contains(scope) else { return nil }
-        return Grant(client: grant.client, scopes: effective, saveFormats: grant.saveFormats)
+        let live = issued.accountScopes.map { effective.intersection($0()) } ?? effective
+        guard live.contains(scope) else { return nil }
+        return Grant(client: grant.client, scopes: live, saveFormats: grant.saveFormats)
     }
 
     /// Revokes all grants and exchanges for this signing identity across its apps.
@@ -214,7 +227,8 @@ public actor ContinuityV2HostAuthorization {
     }
 
     private func issue(authId: String, exchange: Exchange, allowed: Set<String>, at time: Date) throws -> Completion {
-        let scopes = exchange.requested.intersection(allowed)
+        let approved = exchange.accountScopes.map { allowed.intersection($0()) } ?? allowed
+        let scopes = exchange.requested.intersection(approved)
         guard !scopes.isEmpty else {
             exchanges[authId] = nil
             throw Failure.denied
@@ -223,7 +237,7 @@ public actor ContinuityV2HostAuthorization {
         let token = BearerTokenValidator.mintToken()
         let expiresAt = time.addingTimeInterval(Self.tokenLifetime)
         let grant = Grant(client: exchange.client, scopes: scopes, saveFormats: exchange.saveFormats)
-        grants[SHA256.hash(data: Data(token.utf8))] = IssuedGrant(grant: grant, expiresAt: expiresAt)
+        grants[SHA256.hash(data: Data(token.utf8))] = IssuedGrant(grant: grant, accountScopes: exchange.accountScopes, expiresAt: expiresAt)
         exchanges[authId] = nil
         return .authorized(Token(token: token, scopes: scopes.sorted(), expiresAt: expiresAt))
     }

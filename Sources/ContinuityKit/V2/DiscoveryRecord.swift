@@ -87,7 +87,7 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
         var origins: [URL] = []
         for index in 0..<originCount {
             guard let value = fields["u\(index)"], let components = URLComponents(string: value),
-                  components.scheme == "http", let host = components.host, !host.isEmpty,
+                  ["http", "https"].contains(components.scheme ?? ""), let host = components.host, !host.isEmpty,
                   components.user == nil, components.password == nil,
                   components.path.isEmpty, components.query == nil, components.fragment == nil,
                   let url = components.url else { return nil }

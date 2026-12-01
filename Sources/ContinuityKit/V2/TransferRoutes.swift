@@ -72,6 +72,10 @@ public actor ContinuityV2TransferRoutes {
 
     deinit { expiryTask?.cancel() }
 
+    private func hasCapacity(for token: SHA256Digest) -> Bool {
+        approved.count < 128 && approved.keys.filter { $0.token == token }.count < 8
+    }
+
     private func scheduleExpiry() {
         guard expiryTask == nil, let deadline = approved.values.map(\.expires).min() else { return }
         expiryTask = Task { [weak self] in
@@ -103,6 +107,7 @@ public actor ContinuityV2TransferRoutes {
             guard sharingEnabled() else { return .error(404, "sharing disabled") }
             guard let grant = await authorization.authorize(token: token, requiring: "copy") else { return .error(403, "copy access required") }
             guard await provider.isShared(key: game) else { return .error(404, "game unavailable") }
+            guard hasCapacity(for: digest) else { return .error(429, "too many active transfers") }
             var include = Set((request.query["include"] ?? "").split(separator: ",").map(String.init))
             include.formIntersection(["saves", "bios", "extras"])
             if !grant.scopes.contains("saves") { include.remove("saves") }
@@ -116,7 +121,7 @@ public actor ContinuityV2TransferRoutes {
                 guard let current = await authorization.authorize(token: token, requiring: "copy"),
                       result.manifest.files.allSatisfy({ allowed($0.kind, include: include, grant: current) }),
                       await provider.isShared(key: game), sharingEnabled() else { return .error(403, "access revoked") }
-                guard approved.count < 128 else { return .error(429, "too many active transfers") }
+                guard hasCapacity(for: key.token) else { return .error(429, "too many active transfers") }
                 approved[key] = Approved(origin: .library, transfer: result, expires: .now.advanced(by: .seconds(3600)))
                 scheduleExpiry()
                 return .json(try JSONEncoder().encode(result.manifest), headers: ["Cache-Control": "private, no-store"])
@@ -188,7 +193,7 @@ public actor ContinuityV2TransferRoutes {
         guard let data = request.body, let body = try? JSONDecoder().decode(MintRequest.self, from: data) else { return .error(400, "game key required") }
         guard body.key == active.description.key else { return .error(409, "session changed", code: "sessionChanged") }
         let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: body.key, session: true)
-        guard !mintInProgress, approved.count < 128 else { return .error(429, "mint busy") }
+        guard !mintInProgress, hasCapacity(for: key.token) else { return .error(429, "mint busy") }
         mintInProgress = true
         defer { mintInProgress = false }
         do {
@@ -201,7 +206,7 @@ public actor ContinuityV2TransferRoutes {
                       allowed(file.kind, include: ["saves"], grant: current) && transfer.files[file.path]?.isFileURL == true
                   }) else { return .error(403, "access revoked") }
             guard await sessions.currentSession()?.id == active.id, sessionSharingEnabled() else { return .error(409, "session changed", code: "sessionChanged") }
-            guard approved.count < 128 else { return .error(429, "too many active transfers") }
+            guard hasCapacity(for: key.token) else { return .error(429, "too many active transfers") }
             approved[key] = Approved(origin: .session(active.id), transfer: transfer, expires: .now.advanced(by: .seconds(3600)))
             scheduleExpiry()
             return encoded(transfer.manifest)

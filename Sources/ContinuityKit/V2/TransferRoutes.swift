@@ -119,9 +119,13 @@ public actor ContinuityV2TransferRoutes {
                     return .init(status: 416, headers: headers)
                 }
                 headers["Content-Range"] = range.contentRange(totalSize: size)
-                return .init(status: 206, headers: headers, body: .file(url, offset: range.offset, length: length))
+                var response = ContinuityV2Response(status: 206, headers: headers, body: .file(url, offset: range.offset, length: length))
+                response.retainedTransfer = issued.transfer
+                return response
             }
-            return .init(status: 200, headers: headers, body: .file(url, offset: 0, length: size))
+            var response = ContinuityV2Response(status: 200, headers: headers, body: .file(url, offset: 0, length: size))
+            response.retainedTransfer = issued.transfer
+            return response
         default: return .error(404, "unknown route")
         }
     }
@@ -138,7 +142,7 @@ public actor ContinuityV2TransferRoutes {
         }
         guard request.method == "POST" else { return .error(405, "POST required") }
         guard let data = request.body, let body = try? JSONDecoder().decode(MintRequest.self, from: data),
-              body.key == active.description.key else { return .error(409, "session changed") }
+              body.key == active.description.key else { return .error(409, "session changed", code: "sessionChanged") }
         let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: body.key)
         guard !mintInProgress, approved[key] != nil || approved.count < 128 else { return .error(429, "mint busy") }
         mintInProgress = true
@@ -147,7 +151,7 @@ public actor ContinuityV2TransferRoutes {
             guard let transfer = try await sessions.mint(active, grant: grant),
                   transfer.manifest.key == body.key, transfer.manifest.identity == active.description.identity,
                   transfer.manifest.files.first?.kind == "game",
-                  await sessions.currentSession()?.id == active.id else { return .error(409, "session changed") }
+                  await sessions.currentSession()?.id == active.id else { return .error(409, "session changed", code: "sessionChanged") }
             guard let current = await authorization.authorize(token: token, requiring: "continue"),
                   transfer.manifest.files.allSatisfy({ file in
                       allowed(file.kind, include: ["saves"], grant: current) && transfer.files[file.path]?.isFileURL == true

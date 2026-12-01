@@ -53,6 +53,14 @@ public struct ContinuityV2Response: Sendable, Equatable {
 
     public var status: Int
     public var headers: [String: String]
+    // The listener opens file responses asynchronously. Keep the issued transfer
+    // alive so a newer manifest cannot remove its snapshot before the open.
+    var retainedTransfer: ContinuityV2HostedTransfer?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.status == rhs.status && lhs.headers == rhs.headers && lhs.body == rhs.body
+    }
+
     public var body: Body
 
     public init(status: Int, headers: [String: String] = [:], body: Body = .data(Data())) {
@@ -64,6 +72,10 @@ public struct ContinuityV2Response: Sendable, Equatable {
     /// `{"error": message}`, the shape both iFly and iCube use for every
     /// non-200 answer (`ContinuityHTTPResponse.error`, `WebRouteResponse.error`).
     public static func error(_ status: Int, _ message: String) -> ContinuityV2Response {
+        error(status, message, code: nil)
+    }
+
+    static func error(_ status: Int, _ message: String, code explicitCode: String?) -> ContinuityV2Response {
         let code: String = switch status {
         case 401: "invalidToken"
         case 403: "denied"
@@ -73,7 +85,7 @@ public struct ContinuityV2Response: Sendable, Equatable {
         case 429: "rateLimited"
         default: "invalidRequest"
         }
-        let payload = (try? JSONSerialization.data(withJSONObject: ["error": ["code": code, "message": message]])) ?? Data()
+        let payload = (try? JSONSerialization.data(withJSONObject: ["error": ["code": explicitCode ?? code, "message": message]])) ?? Data()
         return ContinuityV2Response(status: status, headers: ["Content-Type": "application/json"], body: .data(payload))
     }
 

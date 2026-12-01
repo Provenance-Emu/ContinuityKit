@@ -34,52 +34,72 @@ public struct ContinuityV2AccessClient: Sendable {
                        name: identity.name, publicKey: identity.publicKeyData)
     }
 
+    private func beforeDeadline<T: Sendable>(_ deadline: ContinuousClock.Instant,
+                                             _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard ContinuousClock.now < deadline else { throw Failure.expired }
+        return try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await ContinuousClock().sleep(until: deadline)
+                throw Failure.expired
+            }
+            defer { group.cancelAll() }
+            guard let value = try await group.next(), ContinuousClock.now < deadline else { throw Failure.expired }
+            return value
+        }
+    }
+
     /// Call from the user's pair action. The PIN is entered on this device.
     public func pair(enterPIN: @Sendable (String) async throws -> String) async throws -> ContinuityV2AuthPeer {
-        let start = try request("pair/start", PairStart(client: client))
-        let challenge: ContinuityV2PINPairing.Challenge = try decode(await connection.sendPairing(start))
-        try validate(challenge.server)
         let deadline = ContinuousClock.now.advanced(by: .seconds(120))
-        let pin = try await enterPIN(challenge.server.name)
+        let start = try request("pair/start", PairStart(client: client))
+        let challenge: ContinuityV2PINPairing.Challenge = try decode(await beforeDeadline(deadline) { try await connection.sendPairing(start) })
+        try validate(challenge.server)
+        // Plaintext display names are outside the PIN transcript. Use the selected app and key.
+        let peer = ContinuityV2AuthPeer(pid: remoteID, app: remoteApp.rawValue,
+                                        name: "\(remoteApp.rawValue) · \(remoteID.prefix(12))", publicKey: challenge.server.publicKey)
+        let pin = try await enterPIN(peer.name)
         try Task.checkCancellation()
         guard ContinuousClock.now < deadline else { throw Failure.expired }
         let exchange = try ContinuityV2PINPairing.Client(pin: pin, client: client, identity: identity, challenge: challenge)
         let complete = try request("pair/complete", PairComplete(pairId: challenge.id, response: exchange.response))
-        let confirmation: ContinuityV2PINPairing.Confirmation = try decode(await connection.sendPairing(complete))
+        let confirmation: ContinuityV2PINPairing.Confirmation = try decode(await beforeDeadline(deadline) { try await connection.sendPairing(complete) })
         try exchange.verify(confirmation)
-        return challenge.server
+        return peer
     }
 
     public func authorize(peer: ContinuityV2AuthPeer, scopes: Set<String>, saveFormats: Set<String> = [],
                           accountProof: ContinuityV2PrivateAccountProof? = nil) async throws -> ContinuityV2HostAuthorization.Token {
         try validate(peer)
         let requested = scopes.sorted(), formats = saveFormats.sorted()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         let start = try request("auth/start", AuthStart(client: client, scopes: requested, saveFormats: formats))
-        let challenge: ContinuityV2HostAuthorization.Challenge = try decode(await connection.sendAuthenticated(start, peer: peer))
+        let challenge: ContinuityV2HostAuthorization.Challenge = try decode(await beforeDeadline(deadline) { try await connection.sendAuthenticated(start, peer: peer) })
         try validate(challenge.server)
         guard challenge.server.publicKey == peer.publicKey else { throw Failure.unexpectedPeer }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(120))
         let transcript = try ContinuityV2AuthTranscript(authID: challenge.authId, client: client, server: challenge.server,
                                                        nonce: challenge.nonce, scopes: requested, saveFormats: formats)
         var publishedSignature: Data?
         if let accountProof {
             do {
-                publishedSignature = try await accountProof.publishSignature(challenge: challenge, localIdentity: identity, app: client.app,
+                publishedSignature = try await beforeDeadline(deadline) {
+                    try await accountProof.publishSignature(challenge: challenge, localIdentity: identity, app: client.app,
                                                scopes: requested, saveFormats: formats)
+                }
             } catch { try Task.checkCancellation() }
         }
         try Task.checkCancellation()
         let signature = try publishedSignature ?? identity.signingKey.signature(for: transcript.bytes)
         let complete = try request("auth/complete", AuthComplete(authId: challenge.authId,
                                    clientSignature: signature, sameOwner: publishedSignature != nil))
-        var response = try await connection.sendAuthenticated(complete, peer: peer)
+        var response = try await beforeDeadline(deadline) { try await connection.sendAuthenticated(complete, peer: peer) }
         while response.status == 202 {
             try Task.checkCancellation()
             let retryHeader = response.headers.first { $0.key.caseInsensitiveCompare("Retry-After") == .orderedSame }?.value
             let interval = max(1, retryHeader.flatMap(Int.init) ?? 1)
             guard interval <= 120, ContinuousClock.now.advanced(by: .seconds(interval)) < deadline else { throw Failure.expired }
             try await Task.sleep(for: .seconds(interval))
-            response = try await connection.sendAuthenticated(complete, peer: peer)
+            response = try await beforeDeadline(deadline) { try await connection.sendAuthenticated(complete, peer: peer) }
         }
         let token: ContinuityV2HostAuthorization.Token = try decode(response)
         guard !token.token.isEmpty, Set(token.scopes).isSubset(of: scopes) else { throw Failure.invalidResponse }

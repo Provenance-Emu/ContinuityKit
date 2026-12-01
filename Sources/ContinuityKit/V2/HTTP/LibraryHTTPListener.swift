@@ -306,7 +306,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             let head = HTTP1.responseHead(response, contentLength: Int64(data.count), keepAlive: keepAlive)
             connection.send(content: head + data, completion: .contentProcessed(finish))
         case let .file(url, offset, length):
-            guard let handle = try? FileHandle(forReadingFrom: url) else {
+            guard let handle = withExtendedLifetime(response.retainedTransfer, { try? FileHandle(forReadingFrom: url) }) else {
                 send(.error(404, "file unavailable"), on: connection, keepAlive: keepAlive, next: next)
                 return
             }

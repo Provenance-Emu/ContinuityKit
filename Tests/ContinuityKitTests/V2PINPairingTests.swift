@@ -1,4 +1,4 @@
-import ContinuityKit
+@testable import ContinuityKit
 import XCTest
 
 final class V2PINPairingTests: XCTestCase {
@@ -18,6 +18,27 @@ final class V2PINPairingTests: XCTestCase {
             _ = try await host.confirm(pairing.response)
             XCTFail("A consumed challenge must expire")
         } catch ContinuityV2PINPairing.Failure.invalidExchange {}
+    }
+
+    func testConfirmationRequiresBothProofsFromThisExchange() async throws {
+        let phone = ContinuityPeerIdentity(name: "Phone"), tv = ContinuityPeerIdentity(name: "TV")
+        let client = peer(phone, app: "ifly"), server = peer(tv, app: "icube")
+        func exchange() async throws -> (ContinuityV2PINPairing.Client, ContinuityV2PINPairing.Confirmation) {
+            let host = try ContinuityV2PINPairing.Host(client: client, server: server, identity: tv)
+            let pairing = try ContinuityV2PINPairing.Client(pin: host.displayPIN, client: client,
+                                                            identity: phone, challenge: host.challenge)
+            return (pairing, try await host.confirm(pairing.response))
+        }
+        let (pairing, confirmation) = try await exchange()
+        var alteredProof = confirmation.proof
+        alteredProof[0] ^= 1
+        var alteredSignature = confirmation.signature
+        alteredSignature[0] ^= 1
+        XCTAssertThrowsError(try pairing.verify(.init(proof: alteredProof, signature: confirmation.signature)))
+        XCTAssertThrowsError(try pairing.verify(.init(proof: confirmation.proof, signature: alteredSignature)))
+        let (_, otherConfirmation) = try await exchange()
+        XCTAssertThrowsError(try pairing.verify(otherConfirmation))
+        try pairing.verify(confirmation)
     }
 
     func testIncorrectCodeConsumesTheAttempt() async throws {

@@ -1,12 +1,12 @@
 import Foundation
 
-/// Read-only LAN access for a peer whose owner permits anonymous browsing.
+/// Reads titles and artwork. HTTP origins are always anonymous. Peer-pinned TLS may carry a browse grant.
 /// Each operation checks the current interface list, including after a network change.
 public struct ContinuityV2AnonymousCatalogueClient: Sendable {
     private enum Transport: Sendable {
         case http(URL, URLSession)
         #if canImport(Network) && !os(watchOS)
-        case peer(ContinuityV2PeerConnection, ContinuityV2AuthPeer)
+        case peer(ContinuityV2PeerConnection, ContinuityV2AuthPeer, String?)
         #endif
     }
     private let transport: Transport
@@ -39,7 +39,14 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
     #if canImport(Network) && !os(watchOS)
     /// Read public titles and artwork over a connection pinned to the advertised signing key.
     public init(connection: ContinuityV2PeerConnection, peer: ContinuityV2AuthPeer) {
-        transport = .peer(connection, peer)
+        transport = .peer(connection, peer, nil)
+    }
+
+    /// Read a protected catalogue over the pinned connection used for authorization.
+    public init(connection: ContinuityV2PeerConnection, peer: ContinuityV2AuthPeer,
+                grant: ContinuityV2HostAuthorization.Token) throws {
+        guard grant.scopes.contains("browse") else { throw Failure.authorizationRequired }
+        transport = .peer(connection, peer, grant.token)
     }
     #endif
 
@@ -79,10 +86,11 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
         case let .http(origin, session):
             result = try await Self.readHTTP(origin: origin, session: session, route: route, query: query, etag: etag, maximumBytes: maximumBytes)
         #if canImport(Network) && !os(watchOS)
-        case let .peer(connection, peer):
+        case let .peer(connection, peer, token):
             var fields: [String: String] = [:]
             for item in query { fields[item.name] = item.value }
-            let headers = etag.map { ["If-None-Match": $0] } ?? [:]
+            var headers = etag.map { ["If-None-Match": $0] } ?? [:]
+            if let token { headers["Authorization"] = "Bearer " + token }
             result = try await connection.sendAuthenticated(.init(method: "GET", path: "/continuity/v2/" + route, query: fields, headers: headers), peer: peer)
         #endif
         }
@@ -138,3 +146,5 @@ final class LocalRequestDelegate: NSObject, URLSessionTaskDelegate, Sendable {
         completionHandler(.cancelAuthenticationChallenge, nil)
     }
 }
+
+public typealias ContinuityV2CatalogueClient = ContinuityV2AnonymousCatalogueClient

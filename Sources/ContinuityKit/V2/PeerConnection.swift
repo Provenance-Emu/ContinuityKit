@@ -61,6 +61,17 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
         return manifest
     }
 
+    /// Request files authorized for one visible catalogue entry.
+    public func libraryManifest(for entry: ContinuityV2CatalogueEntry, token: String,
+                                include: Set<String> = []) async throws -> ContinuityV2TransferManifest {
+        var query = ["key": entry.key]
+        if !include.isEmpty { query["include"] = include.sorted().joined(separator: ",") }
+        let manifest: ContinuityV2TransferManifest = try await json(.init(method: "GET", path: "/continuity/v2/manifest",
+            query: query, headers: ["Authorization": "Bearer " + token]))
+        guard manifest.key == entry.key, manifest.identity == entry.identity else { throw URLError(.badServerResponse) }
+        return manifest
+    }
+
     private func json<T: Decodable>(_ request: ContinuityV2Request) async throws -> T {
         let response = try await sendAuthenticated(request, peer: peer)
         guard response.status == 200 else { throw ContinuityV2AccessClient.Failure.httpStatus(response.status) }

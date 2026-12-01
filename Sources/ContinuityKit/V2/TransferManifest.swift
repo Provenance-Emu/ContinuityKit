@@ -25,6 +25,46 @@ public struct ContinuityV2GameIdentity: Codable, Equatable, Sendable {
         self.discNumber = discNumber
         self.revision = revision
     }
+
+    func validateDigests() throws {
+        for (name, digest, length) in [("md5", md5, 32), ("crc32", crc32, 8)] {
+            if let digest, digest.utf8.count != length || !digest.utf8.allSatisfy({
+                (48...57).contains($0) || (97...102).contains($0)
+            }) { throw ContinuityV2TransferManifest.ValidationError.invalidIdentityDigest(name) }
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        system = try fields.decode(String.self, forKey: .system)
+        title = try fields.decode(String.self, forKey: .title)
+        sizeBytes = try fields.decode(UInt64.self, forKey: .sizeBytes)
+        md5 = try fields.decodeIfPresent(String.self, forKey: .md5)
+        crc32 = try fields.decodeIfPresent(String.self, forKey: .crc32)
+        serial = try fields.decodeIfPresent(String.self, forKey: .serial)
+        gameId = try fields.decodeIfPresent(String.self, forKey: .gameId)
+        discNumber = try fields.decodeIfPresent(UInt.self, forKey: .discNumber)
+        revision = try fields.decodeIfPresent(UInt.self, forKey: .revision)
+        try validateDigests()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try validateDigests()
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(system, forKey: .system)
+        try fields.encode(title, forKey: .title)
+        try fields.encode(sizeBytes, forKey: .sizeBytes)
+        try fields.encodeIfPresent(md5, forKey: .md5)
+        try fields.encodeIfPresent(crc32, forKey: .crc32)
+        try fields.encodeIfPresent(serial, forKey: .serial)
+        try fields.encodeIfPresent(gameId, forKey: .gameId)
+        try fields.encodeIfPresent(discNumber, forKey: .discNumber)
+        try fields.encodeIfPresent(revision, forKey: .revision)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case system, title, sizeBytes, md5, crc32, serial, gameId, discNumber, revision
+    }
 }
 
 /// The manifest body returned by both the library and session mint routes.
@@ -62,11 +102,7 @@ public struct ContinuityV2TransferManifest: Codable, Equatable, Sendable {
         guard let primary = files.first, primary.kind == "game", primary.required else {
             throw ValidationError.missingPrimaryGame
         }
-        for (name, digest, length) in [("md5", identity.md5, 32), ("crc32", identity.crc32, 8)] {
-            if let digest, digest.utf8.count != length || !digest.utf8.allSatisfy({
-                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
-            }) { throw ValidationError.invalidIdentityDigest(name) }
-        }
+        try identity.validateDigests()
         for file in files {
             let segments = file.path.utf8.split(separator: 47, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
             guard !file.path.isEmpty, !file.path.utf8.contains(92), !file.path.utf8.contains(0),

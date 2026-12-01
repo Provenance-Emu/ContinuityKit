@@ -34,7 +34,7 @@ Hosts apply the following access order when sharing is enabled. An explicit deni
 
 1. A verified device belonging to the same Apple account may use the scopes enabled by its host. A Bonjour name, account hint or self-declared identifier carries no authority.
 2. When the host allows LAN browsing, an unauthenticated client on a transport-verified local network may request the shared catalogue and artwork. Omit private metadata. Copy, saves and control require separate grants.
-3. When additional authorization is needed, offer **Pair with PIN**. The host displays the short-lived code. Bind the resulting grant to that client and the approved scopes.
+3. When additional authorization is needed and the host advertises an implemented `codePairing` profile, offer **Pair with PIN**. The host displays the short-lived code. Bind the resulting grant to that client and the approved scopes.
 4. Offer **Use access token** for hosts that issue tokens, including ECS. Store the credential against the issuing origin. Rejected or expired credentials require explicit replacement or removal.
 
 A peer object contains `pid`, `app`, `name` and `publicKey`. Derive and verify each PID from its key, and reject a key that conflicts with a trusted identity. Trust is stored per device key. Grants are scoped by remote app within the serving app. Keep approval and capability checks local to the host.
@@ -56,8 +56,8 @@ For pairing, the envelope and domain `pvcontinuity-pair-v2|` are reserved. The p
 
 | Request | Scope | Response |
 | --- | --- | --- |
-| `GET catalog?systems=&q=&limit=&cursor=` | `browse` | `catalogVersion`, `entries`, optional `nextCursor`. Require a nonempty CSV of full system IDs. Optional search, limit and cursor. |
-| `GET art?key=` | `browse` | Image bytes with the appropriate media type and an ETag. |
+| `GET catalog?systems=&q=&limit=&cursor=` | Public on a host-enabled LAN, otherwise `browse` | `catalogVersion`, `entries`, optional `nextCursor`. Require a nonempty CSV of full system IDs. Optional search, limit and cursor. |
+| `GET art?key=` | Public on a host-enabled LAN, otherwise `browse` | Image bytes with the appropriate media type and an ETag. |
 | `GET manifest?key=&include=` | `copy` | Manifest. Optional CSV `include` selects `saves`, `bios`, `extras`. Server applies grants and format compatibility. |
 | `GET file?key=&path=` | The scope that authorized the manifest | Approved file bytes. |
 | `GET session` | `continue` | Running game's `key` and `identity`. |

@@ -29,6 +29,19 @@ final class LibraryGrantStoreTests: XCTestCase {
         XCTAssertEqual(grant, .denied)
     }
 
+    func testUnversionedFullAccessRequiresApprovalAgain() async throws {
+        let (store, url) = makeStore()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let legacy: [String: ContinuityLibraryGrant] = ["full": .everything, "ask": .askPerGame, "deny": .denied]
+        try JSONEncoder().encode(legacy).write(to: url)
+        let migrated = await store.allGrants()
+        XCTAssertEqual(migrated, ["ask": .askPerGame, "deny": .denied])
+        await store.setGrant(.everything, forPeerId: "full")
+        let reloaded = await FileLibraryGrantStore(fileURL: url).allGrants()
+        XCTAssertEqual(reloaded, legacy)
+    }
+
     func testRemoveGrantAndRemoveAll() async {
         let (store, _) = makeStore()
         await store.setGrant(.everything, forPeerId: "p1")

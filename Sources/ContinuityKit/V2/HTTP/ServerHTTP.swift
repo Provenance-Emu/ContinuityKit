@@ -80,6 +80,7 @@ public struct ContinuityV2Response: Sendable, Equatable {
         case 401: "invalidToken"
         case 403: "denied"
         case 404: "unavailable"
+        case 409: "catalogChanged"
         case 410: "challengeExpired"
         case 416: "invalidRange"
         case 429: "rateLimited"
@@ -95,9 +96,14 @@ public struct ContinuityV2Response: Sendable, Equatable {
         return ContinuityV2Response(status: status, headers: all, body: .data(data))
     }
 
-    /// Encodes with a plain `JSONEncoder` (both peers decode `Data` as base64).
-    public static func encoded<T: Encodable>(_ value: T, encoder: JSONEncoder = JSONEncoder()) -> ContinuityV2Response {
-        guard let data = try? encoder.encode(value) else { return .error(500, "encoding failed") }
+    /// Encodes wire dates as ISO 8601 and data as base64.
+    public static func encoded<T: Encodable>(_ value: T, encoder: JSONEncoder? = nil) -> ContinuityV2Response {
+        let wireEncoder: JSONEncoder
+        if let encoder { wireEncoder = encoder } else {
+            wireEncoder = JSONEncoder()
+            wireEncoder.dateEncodingStrategy = .iso8601
+        }
+        guard let data = try? wireEncoder.encode(value) else { return .error(500, "encoding failed") }
         return .json(data)
     }
 
@@ -207,7 +213,7 @@ enum HTTP1 {
                   names.insert(normalized).inserted else { continue }
             headers[name] = value
         }
-        headers["Content-Length"] = String(contentLength)
+        if response.status != 304 { headers["Content-Length"] = String(contentLength) }
         headers["Connection"] = keepAlive ? "keep-alive" : "close"
         if !names.contains("content-type"), contentLength > 0 {
             headers["Content-Type"] = "application/octet-stream"

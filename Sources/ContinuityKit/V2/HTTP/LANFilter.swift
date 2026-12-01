@@ -125,7 +125,8 @@ public enum LANFilter {
         port: UInt16,
         interfaces: [LocalInterfaceAddress] = currentInterfaces(),
         hostName: String? = ProcessInfo.processInfo.hostName,
-        limit: Int = 4
+        limit: Int = 4,
+        useTLS: Bool = false
     ) -> [URL] {
         let ipv4 = interfaces.filter { $0.address.isIPv4 && !$0.address.isLinkLocal }
         let ordered = ipv4.sorted { lhs, rhs in
@@ -142,7 +143,7 @@ public enum LANFilter {
             // Keep room for the name: it is the only candidate that works without a router.
             hosts = Array(hosts.prefix(max(limit - 1, 0))) + [hostName]
         }
-        return hosts.prefix(max(0, limit)).compactMap { URL(string: "http://\($0):\(port)") }
+        return hosts.prefix(max(0, limit)).compactMap { URL(string: "\(useTLS ? "https" : "http")://\($0):\(port)") }
     }
 
     private static func bytes(of sockaddrPointer: UnsafeMutablePointer<sockaddr>) -> IPAddressBytes? {

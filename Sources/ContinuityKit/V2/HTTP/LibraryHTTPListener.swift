@@ -10,6 +10,7 @@ import Foundation
 #if canImport(Network) && !os(watchOS)
 import Network
 import OSLog
+import os
 import Security
 
 /// LAN-only HTTP/1.1 transport for the v2 service. The host handler enforces
@@ -32,7 +33,13 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     private var listener: NWListener?
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     /// The bound port, or `nil` before `start`, after `stop` and after the socket died.
-    public private(set) var port: UInt16?
+    private let boundPort = OSAllocatedUnfairLock<UInt16?>(initialState: nil)
+    public private(set) var port: UInt16? {
+        get { boundPort.withLock { $0 } }
+        set { boundPort.withLock { $0 = newValue } }
+    }
+    private var generation = UUID()
+    private var handlerTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     /// Called once, off the caller's thread, when a listener that was `.ready` fails on its
     /// own (iOS defuncts suspended apps' sockets). `port` is already `nil` by then.
     private let onUnexpectedStop: (@Sendable () -> Void)?
@@ -66,15 +73,17 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     /// Binds the first free port at or after `firstPort` and starts serving.
     @discardableResult
     public func start(firstPort: UInt16 = ContinuityV2LANListener.defaultFirstPort) async throws -> UInt16 {
+        let generation = queue.sync { self.generation }
         var lastError: Error?
         for offset in 0..<Self.portAttempts {
             guard firstPort > 0, UInt32(firstPort) + UInt32(offset) <= UInt32(UInt16.max) else { break }
             let candidate = firstPort + offset
             guard let port = NWEndpoint.Port(rawValue: candidate) else { continue }
             do {
-                try await bind(port)
+                try Task.checkCancellation()
+                try await bind(port, generation: generation)
                 return candidate
-            } catch {
+            } catch is CancellationError { throw CancellationError() } catch NWError.posix(.EALREADY) { throw NWError.posix(.EALREADY) } catch {
                 lastError = error
             }
         }
@@ -92,6 +101,8 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
 
     public func stop() {
         queue.sync {
+            generation = UUID()
+            handlerTasks.values.forEach { $0.cancel() }
             listener?.cancel()
             listener = nil
             port = nil
@@ -102,7 +113,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
 
     // MARK: - Listener
 
-    private func bind(_ port: NWEndpoint.Port) async throws {
+    private func bind(_ port: NWEndpoint.Port, generation: UUID) async throws {
         let parameters: NWParameters
         if let tlsIdentity {
             let tls = NWProtocolTLS.Options()
@@ -125,8 +136,12 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 case .ready:
                     guard !resumed else { return }
                     resumed = true
-                    self?.listener = listener
-                    self?.port = port.rawValue
+                    guard let self, self.generation == generation, self.listener === listener else {
+                        listener?.cancel()
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    self.port = port.rawValue
                     continuation.resume()
                 case .failed(let error), .waiting(let error):
                     guard !resumed else {
@@ -138,18 +153,30 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                     }
                     resumed = true
                     listener?.cancel()
+                    if self?.listener === listener { self?.listener = nil }
                     continuation.resume(throwing: error)
+                case .cancelled:
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(throwing: CancellationError())
                 default:
                     return
                 }
             }
-            listener.start(queue: queue)
+            queue.async { [self] in
+                guard self.generation == generation else { continuation.resume(throwing: CancellationError()); return }
+                guard self.listener == nil else { continuation.resume(throwing: NWError.posix(.EALREADY)); return }
+                self.listener = listener
+                listener.start(queue: queue)
+            }
         }
     }
 
     /// On `queue`. Drops the dead socket so `port` stops naming a port another app may take.
     private func listenerDied(_ dead: NWListener) {
         guard listener === dead else { return }
+        generation = UUID()
+        handlerTasks.values.forEach { $0.cancel() }
         dead.cancel()
         listener = nil
         port = nil
@@ -173,7 +200,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     // MARK: - Connections (queue-confined)
 
     private func accept(_ connection: NWConnection) {
-        guard connections.count < 32, let remote = Self.remoteAddress(of: connection), LANFilter.isAllowed(remote, interfaces: interfaces()) else {
+        guard connections.count < 32, handlerTasks.count < 32, let remote = Self.remoteAddress(of: connection), LANFilter.isAllowed(remote, interfaces: interfaces()) else {
             Logger(subsystem: "org.provenance-emu.ContinuityKit", category: "listener").debug("Library sharing: \(self.name) refused \(String(describing: connection.endpoint))")
             connection.cancel()
             return
@@ -183,6 +210,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed, .cancelled:
+                self?.handlerTasks[id]?.cancel()
                 self?.connections[id] = nil
             default:
                 break
@@ -260,10 +288,14 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 }
             }
             let handler = handler
-            Task { [weak self] in
+            let id = ObjectIdentifier(connection)
+            guard handlerTasks.count < 32 else { connection.cancel(); return }
+            handlerTasks[id] = Task { [weak self] in
                 let response = await handler(request)
                 guard let self else { return }
                 self.queue.async {
+                    self.handlerTasks[id] = nil
+                    guard self.connections[id] === connection else { return }
                     self.send(response, on: connection, keepAlive: head.keepAlive) { [weak self] in
                         self?.readRequest(on: connection, buffer: leftover)
                     }
@@ -304,14 +336,19 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         switch response.body {
         case .data(let data):
             let head = HTTP1.responseHead(response, contentLength: Int64(data.count), keepAlive: keepAlive)
-            connection.send(content: head + data, completion: .contentProcessed(finish))
+            write(head + data, on: connection, completion: finish)
         case let .file(url, offset, length):
             guard let handle = withExtendedLifetime(response.retainedTransfer, { try? FileHandle(forReadingFrom: url) }) else {
                 send(.error(404, "file unavailable"), on: connection, keepAlive: keepAlive, next: next)
                 return
             }
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
-            let total = max(0, length ?? (size - offset))
+            guard offset >= 0, offset <= size, length.map({ $0 >= 0 && $0 <= size - offset }) ?? true else {
+                try? handle.close()
+                send(.error(416, "range not satisfiable"), on: connection, keepAlive: false)
+                return
+            }
+            let total = length ?? (size - offset)
             do {
                 try handle.seek(toOffset: UInt64(offset))
             } catch {
@@ -320,7 +357,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 return
             }
             let head = HTTP1.responseHead(response, contentLength: total, keepAlive: keepAlive)
-            connection.send(content: head, completion: .contentProcessed { [weak self] error in
+            write(head, on: connection) { [weak self] error in
                 guard error == nil else {
                     try? handle.close()
                     finish(error)
@@ -330,7 +367,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                     try? handle.close()
                     finish(error)
                 }
-            })
+            }
         }
     }
 
@@ -346,12 +383,21 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             done(.posix(.EIO))
             return
         }
-        connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+        write(chunk, on: connection) { [weak self] error in
             guard error == nil else {
                 done(error)
                 return
             }
             self?.streamFile(handle, remaining: remaining - Int64(chunk.count), on: connection, done: done)
+        }
+    }
+
+    private func write(_ data: Data, on connection: NWConnection, completion: @escaping (NWError?) -> Void) {
+        let timeout = DispatchWorkItem { connection.cancel() }
+        queue.asyncAfter(deadline: .now() + Self.idleTimeout, execute: timeout)
+        connection.send(content: data, completion: .contentProcessed { error in
+            timeout.cancel()
+            completion(error)
         })
     }
 }

@@ -278,6 +278,14 @@ public actor ContinuityV2HostAuthorization {
         let current = requiresTrustedPolicy ? allowed : (exchange.accountScopes.map { allowed.intersection($0()) } ?? allowed)
         let scopes = exchange.requested.intersection(current)
         guard !scopes.isEmpty else {
+            if exchange.accountScopes != nil, case .ask = policy(exchange.client),
+               case .approved(let signature, _) = exchange.decision {
+                var pending = exchange
+                pending.accountScopes = nil
+                pending.decision = .awaitingApproval(signature)
+                exchanges[authId] = pending
+                return .needsApproval(Approval(authId: authId, client: exchange.client, scopes: exchange.requested.sorted()))
+            }
             exchanges[authId] = nil
             throw Failure.denied
         }

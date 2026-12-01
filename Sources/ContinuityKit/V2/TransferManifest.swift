@@ -58,8 +58,8 @@ public struct ContinuityV2TransferManifest: Codable, Equatable, Sendable {
 
     public init(key: String, identity: ContinuityV2GameIdentity, files: [File]) throws {
         for file in files {
-            let segments = file.path.split(separator: "/", omittingEmptySubsequences: false)
-            guard !file.path.isEmpty, !file.path.contains("\\"), !file.path.utf8.contains(0),
+            let segments = file.path.utf8.split(separator: 47, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+            guard !file.path.isEmpty, !file.path.utf8.contains(92), !file.path.utf8.contains(0),
                   segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
                 throw ValidationError.invalidPath(file.path)
             }
@@ -105,9 +105,9 @@ public struct ContinuityV2TransferManifest: Codable, Equatable, Sendable {
                 throw ValidationError.conflictingPath(file.path)
             }
             var parent = ""
-            for component in path.split(separator: "/").dropLast() {
+            for component in path.utf8.split(separator: 47).dropLast() {
                 if !parent.isEmpty { parent.append("/") }
-                parent.append(contentsOf: component)
+                parent.append(String(decoding: component, as: UTF8.self))
                 guard !leaves.contains(parent) else { throw ValidationError.conflictingPath(file.path) }
                 directories.insert(parent)
             }

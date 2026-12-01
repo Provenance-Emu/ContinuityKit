@@ -155,7 +155,10 @@ public actor ContinuityV2HostAuthorization {
             case .ask:
                 return try issue(authId: authId, exchange: exchange, allowed: allowed, at: time)
             case .grant(let current):
-                return try issue(authId: authId, exchange: exchange, allowed: allowed.intersection(current), at: time)
+                // An account proof confirms ownership without taking away scopes
+                // the owner already granted this app. Trust revocation still wins.
+                let effective = exchange.verifiedSameAccount ? current : allowed.intersection(current)
+                return try issue(authId: authId, exchange: exchange, allowed: effective, at: time, requiresTrustedPolicy: true)
             }
         }
     }
@@ -180,9 +183,6 @@ public actor ContinuityV2HostAuthorization {
         return true
     }
 
-    /// Attempt automatic approval only after verifying the peer's signature and the
-    /// transport's server identity. The host supplies its enabled same-account scopes.
-    /// A false result leaves the ordinary PIN approval path available.
     func isAwaitingApproval(_ id: String) -> Bool {
         prune(at: now())
         guard let exchange = exchanges[id], case .awaitingApproval = exchange.decision else { return false }
@@ -190,6 +190,9 @@ public actor ContinuityV2HostAuthorization {
         return true
     }
 
+    /// Attempt automatic approval only after verifying the peer's signature and the
+    /// transport's server identity. The host supplies its enabled same-account scopes.
+    /// A false result leaves the ordinary PIN approval path available.
     public func resolveSameAccount(
         authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
     ) async -> Bool {

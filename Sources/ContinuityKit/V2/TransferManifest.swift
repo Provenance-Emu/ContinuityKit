@@ -46,6 +46,8 @@ public struct ContinuityV2TransferManifest: Codable, Equatable, Sendable {
     }
 
     public enum ValidationError: Error, Equatable {
+        case missingPrimaryGame
+        case invalidIdentityDigest(String)
         case invalidPath(String)
         case conflictingPath(String)
         case invalidDigest(String)
@@ -57,6 +59,14 @@ public struct ContinuityV2TransferManifest: Codable, Equatable, Sendable {
     public let files: [File]
 
     public init(key: String, identity: ContinuityV2GameIdentity, files: [File]) throws {
+        guard let primary = files.first, primary.kind == "game", primary.required else {
+            throw ValidationError.missingPrimaryGame
+        }
+        for (name, digest, length) in [("md5", identity.md5, 32), ("crc32", identity.crc32, 8)] {
+            if let digest, digest.utf8.count != length || !digest.utf8.allSatisfy({
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }) { throw ValidationError.invalidIdentityDigest(name) }
+        }
         for file in files {
             let segments = file.path.utf8.split(separator: 47, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
             guard !file.path.isEmpty, !file.path.utf8.contains(92), !file.path.utf8.contains(0),

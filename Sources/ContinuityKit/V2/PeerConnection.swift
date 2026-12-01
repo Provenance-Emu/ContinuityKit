@@ -139,6 +139,8 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
         if !wire.query.isEmpty { components.queryItems = wire.query.map { URLQueryItem(name: $0.key, value: $0.value) } }
         guard let url = components.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
+        // Pair approval and save minting can wait on a device owner or Dolphin.
+        if wire.method == "POST" { request.timeoutInterval = 135 }
         request.httpMethod = wire.method
         request.httpBody = wire.body
         for (key, value) in wire.headers { request.setValue(value, forHTTPHeaderField: key) }

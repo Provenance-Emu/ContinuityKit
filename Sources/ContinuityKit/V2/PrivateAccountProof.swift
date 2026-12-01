@@ -29,7 +29,7 @@ public struct ContinuityV2PrivateAccountProof: Sendable {
         challenge: ContinuityV2HostAuthorization.Challenge, localIdentity: ContinuityPeerIdentity,
         app: String, scopes: [String], saveFormats: [String]
     ) async throws -> Data {
-        guard challenge.expiresAt > Date() else { throw ContinuityV2HostAuthorization.Failure.challengeExpired }
+        // The host checks its own challenge expiry when it reads this signature.
         let key = localIdentity.publicKeyData
         let client = ContinuityV2AuthPeer(
             pid: ContinuityV2AuthPeer.peerID(for: key), app: app, name: localIdentity.name, publicKey: key

@@ -92,6 +92,8 @@ public actor ContinuityV2AccessRoutes {
                 guard let active = pairing, let host = active.host, active.expires > .now,
                       active.source == source, host.challenge.id == body.pairId else { return .error(410, "pairing expired") }
                 guard isAllowed(active.client) else { return .error(403, "pairing denied") }
+                pairing?.host = nil
+                defer { if pairing?.id == active.id { pairing = nil } }
                 let confirmation = try await host.confirm(body.response)
                 guard pairing?.id == active.id, isAllowed(active.client) else { return .error(403, "pairing denied") }
                 pairing = nil

@@ -212,7 +212,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             }
         }
         renewal = item
-        queue.asyncAfter(deadline: .now() + .seconds(6 * 86400), execute: item)
+        queue.asyncAfter(wallDeadline: .now() + .seconds(6 * 86400), execute: item)
     }
 
     /// On `queue`. Drops the dead socket so `port` stops naming a port another app may take.

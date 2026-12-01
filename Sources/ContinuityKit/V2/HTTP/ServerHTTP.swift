@@ -186,10 +186,17 @@ enum HTTP1 {
     /// `Connection` filled in.
     static func responseHead(_ response: ContinuityV2Response, contentLength: Int64, keepAlive: Bool) -> Data {
         var lines = ["HTTP/1.1 \(response.status) \(reasonPhrase(response.status))"]
-        var headers = response.headers
+        var headers: [String: String] = [:]
+        var names = Set<String>()
+        for (name, value) in response.headers.sorted(by: { $0.key < $1.key }) {
+            let normalized = name.lowercased()
+            guard !["content-length", "transfer-encoding", "connection"].contains(normalized),
+                  names.insert(normalized).inserted else { continue }
+            headers[name] = value
+        }
         headers["Content-Length"] = String(contentLength)
         headers["Connection"] = keepAlive ? "keep-alive" : "close"
-        if headers["Content-Type"] == nil, contentLength > 0 {
+        if !names.contains("content-type"), contentLength > 0 {
             headers["Content-Type"] = "application/octet-stream"
         }
         for (name, value) in headers.sorted(by: { $0.key < $1.key }) {

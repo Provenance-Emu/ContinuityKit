@@ -139,9 +139,12 @@ public enum LANFilter {
             let text = interface.address.bytes.map(String.init).joined(separator: ".")
             return seen.insert(text).inserted ? text : nil
         }
-        if let hostName, hostName.lowercased().hasSuffix(".local"), hostName.count > ".local".count {
-            // Keep room for the name: it is the only candidate that works without a router.
-            hosts = Array(hosts.prefix(max(limit - 1, 0))) + [hostName]
+        if let hostName {
+            let name = hostName.contains(".") ? hostName : hostName + ".local"
+            if LocalOrigin.isBonjourName(name) {
+                // The resolver selects the receiving device's interface for this name.
+                hosts = Array(hosts.prefix(max(limit - 1, 0))) + [name]
+            }
         }
         return hosts.prefix(max(0, limit)).compactMap { URL(string: "\(useTLS ? "https" : "http")://\($0):\(port)") }
     }

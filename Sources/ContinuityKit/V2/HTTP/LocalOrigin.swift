@@ -30,7 +30,7 @@ enum LocalOrigin {
         return result
     }
 
-    private static func isBonjourName(_ raw: String) -> Bool {
+    static func isBonjourName(_ raw: String) -> Bool {
         let host = raw.lowercased()
         let name = host.hasSuffix(".") ? String(host.dropLast()) : host
         let labels = name.split(separator: ".", omittingEmptySubsequences: false)

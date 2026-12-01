@@ -159,6 +159,16 @@ public actor ContinuityV2HostAuthorization {
         }
     }
 
+    func issueForTrustedPeer(authId: String, signature: Data) throws -> Token? {
+        let time = now()
+        prune(at: time)
+        guard let exchange = exchanges[authId], case .awaitingApproval(let accepted) = exchange.decision,
+              accepted == signature, case .grant(let scopes) = policy(exchange.client) else { return nil }
+        guard case .authorized(let token) = try issue(authId: authId, exchange: exchange, allowed: scopes, at: time,
+                                                     requiresTrustedPolicy: true) else { return nil }
+        return token
+    }
+
     /// Resolves a verified prompt. An empty grant records denial until expiry or collection.
     @discardableResult
     public func resolveApproval(authId: String, allowing scopes: Set<String>) -> Bool {

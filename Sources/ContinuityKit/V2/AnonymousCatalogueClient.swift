@@ -18,8 +18,14 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
     }
 
     public init(origin: URL) throws {
+        try self.init(origin: origin, protocolClasses: nil)
+    }
+
+    init(origin: URL, protocolClasses: [AnyClass]?) throws {
         guard Self.isLocalOrigin(origin) else { throw Failure.invalidOrigin }
         let config = URLSessionConfiguration.ephemeral
+        if let protocolClasses { config.protocolClasses = protocolClasses }
+        config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
@@ -121,7 +127,7 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
     }
 }
 
-private final class LocalRequestDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+final class LocalRequestDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

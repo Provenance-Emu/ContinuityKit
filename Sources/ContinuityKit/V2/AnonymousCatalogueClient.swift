@@ -3,8 +3,13 @@ import Foundation
 /// Read-only LAN access for a peer whose owner permits anonymous browsing.
 /// Each operation checks the current interface list, including after a network change.
 public struct ContinuityV2AnonymousCatalogueClient: Sendable {
-    private let origin: URL
-    private let session: URLSession
+    private enum Transport: Sendable {
+        case http(URL, URLSession)
+        #if canImport(Network) && !os(watchOS)
+        case peer(ContinuityV2PeerConnection, ContinuityV2AuthPeer)
+        #endif
+    }
+    private let transport: Transport
 
     public enum Failure: Error {
         case invalidOrigin, invalidQuery, oversizedResponse, invalidResponse
@@ -14,7 +19,6 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
 
     public init(origin: URL) throws {
         guard Self.isLocalOrigin(origin) else { throw Failure.invalidOrigin }
-        self.origin = origin
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
@@ -23,8 +27,15 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
         config.connectionProxyDictionary = ["HTTPEnable": false, "HTTPSEnable": false, "SOCKSEnable": false,
                                           "ProxyAutoConfigEnable": false, "ProxyAutoDiscoveryEnable": false]
         config.timeoutIntervalForResource = 30
-        self.session = URLSession(configuration: config)
+        transport = .http(origin, URLSession(configuration: config))
     }
+
+    #if canImport(Network) && !os(watchOS)
+    /// Read public titles and artwork over a connection pinned to the advertised signing key.
+    public init(connection: ContinuityV2PeerConnection, peer: ContinuityV2AuthPeer) {
+        transport = .peer(connection, peer)
+    }
+    #endif
 
     public func page(systems: Set<String>, search: String = "", limit: Int = 50,
                      after cursor: String? = nil) async throws -> ContinuityV2CataloguePage {
@@ -34,8 +45,8 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
                      URLQueryItem(name: "limit", value: String(limit))]
         if !search.isEmpty { query.append(.init(name: "q", value: search)) }
         if let cursor { query.append(.init(name: "cursor", value: cursor)) }
-        let (data, _) = try await read("catalog", query: query, etag: nil, maximumBytes: 1 << 20)
-        let page = try JSONDecoder().decode(ContinuityV2CataloguePage.self, from: data)
+        let response = try await read("catalog", query: query, etag: nil, maximumBytes: 1 << 20)
+        let page = try JSONDecoder().decode(ContinuityV2CataloguePage.self, from: response.body)
         guard page.entries.count <= limit, page.entries.allSatisfy({ systems.contains($0.identity.system) }),
               Set(page.entries.map(\.key)).count == page.entries.count,
               page.nextCursor == nil || (!page.entries.isEmpty && page.nextCursor != cursor) else { throw Failure.invalidResponse }
@@ -49,14 +60,39 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
 
     public func artwork(key: String, etag: String? = nil) async throws -> Artwork {
         do {
-            let (data, response) = try await read("art", query: [.init(name: "key", value: key)], etag: etag, maximumBytes: 8 << 20)
-            if response.statusCode == 304 { return .unchanged }
-            guard response.mimeType?.hasPrefix("image/") == true else { throw Failure.invalidResponse }
-            return .image(data, etag: response.value(forHTTPHeaderField: "ETag"))
+            let response = try await read("art", query: [.init(name: "key", value: key)], etag: etag, maximumBytes: 8 << 20)
+            if response.status == 304 { return .unchanged }
+            guard response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value.lowercased().hasPrefix("image/") == true else { throw Failure.invalidResponse }
+            return .image(response.body, etag: response.headers.first { $0.key.lowercased() == "etag" }?.value)
         } catch Failure.httpStatus(404) { return .missing }
     }
 
-    private func read(_ route: String, query: [URLQueryItem], etag: String?, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
+    private func read(_ route: String, query: [URLQueryItem], etag: String?, maximumBytes: Int) async throws -> ContinuityResponse {
+        let result: ContinuityResponse
+        switch transport {
+        case let .http(origin, session):
+            result = try await Self.readHTTP(origin: origin, session: session, route: route, query: query, etag: etag, maximumBytes: maximumBytes)
+        #if canImport(Network) && !os(watchOS)
+        case let .peer(connection, peer):
+            var fields: [String: String] = [:]
+            for item in query { fields[item.name] = item.value }
+            let headers = etag.map { ["If-None-Match": $0] } ?? [:]
+            result = try await connection.sendAuthenticated(.init(method: "GET", path: "/continuity/v2/" + route, query: fields, headers: headers), peer: peer)
+        #endif
+        }
+        switch result.status {
+        case 200: break
+        case 304 where etag != nil: return result
+        case 401, 403: throw Failure.authorizationRequired
+        case 409: throw Failure.catalogueChanged
+        default: throw Failure.httpStatus(result.status)
+        }
+        guard result.body.count <= maximumBytes else { throw Failure.oversizedResponse }
+        return result
+    }
+
+    private static func readHTTP(origin: URL, session: URLSession, route: String, query: [URLQueryItem], etag: String?,
+                                 maximumBytes: Int) async throws -> ContinuityResponse {
         let destination = try await LocalOrigin.resolve(origin, scheme: "http")
         guard var parts = URLComponents(url: destination, resolvingAgainstBaseURL: false) else { throw Failure.invalidOrigin }
         parts.path = "/continuity/v2/" + route
@@ -65,22 +101,19 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
         var request = URLRequest(url: url)
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (bytes, result) = try await session.bytes(for: request, delegate: LocalRequestDelegate())
-        guard let response = result as? HTTPURLResponse, response.url == url else { throw Failure.invalidResponse }
         defer { bytes.task.cancel() }
-        switch response.statusCode {
-        case 200: break
-        case 304 where etag != nil: return (Data(), response)
-        case 401, 403: throw Failure.authorizationRequired
-        case 409: throw Failure.catalogueChanged
-        default: throw Failure.httpStatus(response.statusCode)
+        guard let response = result as? HTTPURLResponse, response.url == url else { throw Failure.invalidResponse }
+        let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, item in
+            if let key = item.key as? String, let value = item.value as? String { result[key] = value }
         }
+        guard response.statusCode == 200 else { return ContinuityResponse(status: response.statusCode, headers: headers) }
         guard response.expectedContentLength <= Int64(maximumBytes) else { throw Failure.oversizedResponse }
         var body = Data()
         for try await byte in bytes {
             guard body.count < maximumBytes else { throw Failure.oversizedResponse }
             body.append(byte)
         }
-        return (body, response)
+        return ContinuityResponse(status: response.statusCode, headers: headers, body: body)
     }
 
     private static func isLocalOrigin(_ origin: URL) -> Bool {

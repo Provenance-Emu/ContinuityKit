@@ -30,6 +30,7 @@ public actor ContinuityV2TransferRoutes {
         let token: SHA256Digest
         let game: String
         let session: Bool
+        let snapshot = UUID()
     }
     private enum Origin {
         case library
@@ -115,36 +116,41 @@ public actor ContinuityV2TransferRoutes {
                 guard let current = await authorization.authorize(token: token, requiring: "copy"),
                       result.manifest.files.allSatisfy({ allowed($0.kind, include: include, grant: current) }),
                       await provider.isShared(key: game), sharingEnabled() else { return .error(403, "access revoked") }
-                guard approved[key] != nil || approved.count < 128 else { return .error(429, "too many active transfers") }
+                guard approved.count < 128 else { return .error(429, "too many active transfers") }
                 approved[key] = Approved(origin: .library, transfer: result, expires: .now.advanced(by: .seconds(3600)))
                 scheduleExpiry()
                 return .json(try JSONEncoder().encode(result.manifest), headers: ["Cache-Control": "private, no-store"])
             } catch { return .error(500, "manifest unavailable") }
         case "/continuity/v2/file":
             guard let path = request.query["path"] else { return .error(400, "file path required") }
-            let sessionKey = Key(token: digest, game: game, session: true)
-            let candidates: [Key]
-            switch request.query["source"] {
-            case "library": candidates = [key]
-            case "session": candidates = [sessionKey]
-            case nil: candidates = [key, sessionKey]
-            default: return .error(400, "invalid transfer source")
+            let requestedSource = request.query["source"]
+            guard requestedSource == nil || requestedSource == "library" || requestedSource == "session" else {
+                return .error(400, "invalid transfer source")
             }
-            let matching = candidates.compactMap { approved[$0] }.filter { $0.transfer.files[path] != nil }
-            guard matching.count <= 1 else { return .error(409, "specify the transfer source") }
+            let checksum = request.query["sha256"]
+            let matches = approved.filter { key, value in
+                key.token == digest && key.game == game &&
+                    (requestedSource == nil || key.session == (requestedSource == "session")) &&
+                    value.transfer.manifest.files.contains { $0.path == path && (checksum == nil || $0.sha256 == checksum) }
+            }
+            // Old clients can omit the digest when only one version of the file exists.
+            let versions = Set(matches.values.compactMap { $0.transfer.manifest.files.first { $0.path == path }?.sha256 })
+            guard Set(matches.keys.map(\.session)).count <= 1, versions.count <= 1 else {
+                return .error(409, "specify the source and file digest")
+            }
+            let matching = matches.values.sorted { $0.expires > $1.expires }
             guard let issued = matching.first,
                   let descriptor = issued.transfer.manifest.files.first(where: { $0.path == path }),
                   let url = issued.transfer.files[path] else { return .error(404, "file unavailable") }
-            let available: Bool
-            switch issued.origin {
-            case .library: available = await provider.isShared(key: game) && sharingEnabled()
-            case .session(let id): available = await sessions?.currentSession()?.id == id && sessionSharingEnabled()
-            }
-            guard available, let grant = await authorization.authorize(token: token, requiring: issued.origin.scope),
+            guard let grant = await authorization.authorize(token: token, requiring: issued.origin.scope),
                   allowed(descriptor.kind, include: ["saves", "bios", "extras"], grant: grant)
             else { return .error(403, "access revoked") }
-            if case .session = issued.origin, !sessionSharingEnabled() { return .error(403, "access revoked") }
-            if case .library = issued.origin, !sharingEnabled() { return .error(403, "access revoked") }
+            switch issued.origin {
+            case .library:
+                guard await provider.isShared(key: game), sharingEnabled() else { return .error(403, "access revoked") }
+            case .session(let id):
+                guard await sessions?.currentSession()?.id == id, sessionSharingEnabled() else { return .error(403, "access revoked") }
+            }
             guard let size = Int64(exactly: descriptor.sizeBytes),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
@@ -182,7 +188,7 @@ public actor ContinuityV2TransferRoutes {
         guard let data = request.body, let body = try? JSONDecoder().decode(MintRequest.self, from: data) else { return .error(400, "game key required") }
         guard body.key == active.description.key else { return .error(409, "session changed", code: "sessionChanged") }
         let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: body.key, session: true)
-        guard !mintInProgress, approved[key] != nil || approved.count < 128 else { return .error(429, "mint busy") }
+        guard !mintInProgress, approved.count < 128 else { return .error(429, "mint busy") }
         mintInProgress = true
         defer { mintInProgress = false }
         do {
@@ -195,7 +201,7 @@ public actor ContinuityV2TransferRoutes {
                       allowed(file.kind, include: ["saves"], grant: current) && transfer.files[file.path]?.isFileURL == true
                   }) else { return .error(403, "access revoked") }
             guard await sessions.currentSession()?.id == active.id, sessionSharingEnabled() else { return .error(409, "session changed", code: "sessionChanged") }
-            guard approved[key] != nil || approved.count < 128 else { return .error(429, "too many active transfers") }
+            guard approved.count < 128 else { return .error(429, "too many active transfers") }
             approved[key] = Approved(origin: .session(active.id), transfer: transfer, expires: .now.advanced(by: .seconds(3600)))
             scheduleExpiry()
             return encoded(transfer.manifest)

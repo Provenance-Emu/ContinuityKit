@@ -86,3 +86,5 @@ Errors use `{"error":{"code":"stableIdentifier","message":"Human-readable detail
 ## Fixtures
 
 `fixtures/discovery-*.txt` are decoded TXT items, one UTF-8 item per line, without DNS length octets. `fixtures/*.json` use HTTP envelopes with a method/path or status, optional headers and either a JSON body or binary `bodyBase64`. They are HTTP examples at the application layer and omit routine framing headers. The auth fixture includes a transcript and signature vector outside the HTTP envelopes. Only the examples in `fixtures/rejected.json` are deliberately invalid. Examples share synthetic identities and assets and can be consumed without running a server.
+
+A file request may include the manifest file’s lowercase `sha256` and `source=session|library` to select its approved snapshot. A host returns 409 when an unqualified path is ambiguous across sources or file versions. Each snapshot remains subject to the current sharing and authorization policy.

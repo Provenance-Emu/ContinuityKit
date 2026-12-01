@@ -45,6 +45,7 @@ public actor ContinuityV2TransferRoutes {
         guard request.method == "GET", let game = request.query["key"], !game.isEmpty else { return .error(400, "game key required") }
         guard let header = request.header("Authorization"), header.hasPrefix("Bearer ") else { return .error(401, "token required") }
         let token = String(header.dropFirst(7))
+        guard await authorization.hasValidToken(token) else { return .error(401, "invalid token") }
         guard await authorization.authorize(token: token, requiring: "copy") != nil else { return .error(403, "copy access required") }
         guard await provider.isShared(key: game) else { return .error(404, "game unavailable") }
         guard let grant = await authorization.authorize(token: token, requiring: "copy"), sharingEnabled() else { return .error(403, "access revoked") }

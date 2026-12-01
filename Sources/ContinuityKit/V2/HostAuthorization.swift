@@ -114,7 +114,7 @@ public actor ContinuityV2HostAuthorization {
         return Challenge(authId: id, server: server, nonce: nonce, expiresAt: expiresAt)
     }
 
-    public func complete(authId: String, signature: Data) throws -> Completion {
+    public func complete(authId: String, signature: Data, checkAccount: Bool = false) throws -> Completion {
         let time = now()
         prune(at: time)
         guard var exchange = exchanges[authId] else { throw Failure.challengeExpired }
@@ -135,6 +135,11 @@ public actor ContinuityV2HostAuthorization {
                 exchanges[authId] = exchange
                 return .needsApproval(Approval(authId: authId, client: exchange.client, scopes: exchange.requested.sorted()))
             case .grant(let allowed):
+                if checkAccount {
+                    exchange.decision = .awaitingApproval(signature)
+                    exchanges[authId] = exchange
+                    return .needsApproval(Approval(authId: authId, client: exchange.client, scopes: exchange.requested.sorted()))
+                }
                 return try issue(authId: authId, exchange: exchange, allowed: allowed, at: time, requiresTrustedPolicy: true)
             }
         case .awaitingApproval(let accepted):
@@ -179,6 +184,16 @@ public actor ContinuityV2HostAuthorization {
         guard resolveApproval(authId: authId, allowing: scopes) else { return false }
         exchanges[authId]?.verifiedSameAccount = true
         return true
+    }
+
+    public func hasValidToken(_ token: String) -> Bool {
+        prune(at: now())
+        guard let issued = grants[SHA256.hash(data: Data(token.utf8))] else { return false }
+        switch policy(issued.grant.client) {
+        case .deny: return false
+        case .ask: return !issued.requiresTrustedPolicy
+        case .grant: return true
+        }
     }
 
     /// Checks a scoped bearer grant against live policy. The same peer may hold separate app grants.

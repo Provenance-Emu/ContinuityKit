@@ -30,6 +30,13 @@ All protected routes use `Authorization: Bearer <token>`. Tokens are opaque, pee
 
 ### Auth and pairing
 
+Hosts apply the following access order when sharing is enabled. An explicit denial wins. A previously presented credential that fails validation returns an error and cannot fall back to anonymous access.
+
+1. A verified device belonging to the same Apple account may use the scopes enabled by its host. A Bonjour name, account hint or self-declared identifier carries no authority.
+2. When the host allows LAN browsing, an unauthenticated client on a transport-verified local network may request the shared catalogue and artwork. Omit private metadata. Copy, saves and control require separate grants.
+3. When additional authorization is needed and the host advertises an implemented `codePairing` profile, offer **Pair with PIN**. The host displays the short-lived code. Bind the resulting grant to that client and the approved scopes.
+4. Offer **Use access token** for hosts that issue tokens, including ECS. Store the credential against the issuing origin. Rejected or expired credentials require explicit replacement or removal.
+
 A peer object contains `pid`, `app`, `name` and `publicKey`. Derive and verify each PID from its key, and reject a key that conflicts with a trusted identity. Trust is stored per device key. Grants are scoped by remote app within the serving app. Keep approval and capability checks local to the host.
 
 | Request | Body | Success |
@@ -43,14 +50,22 @@ Scopes are `browse`, `copy`, `saves`, `continue`. Request scopes and save format
 
 Transcript encoding uses an ASCII domain prefix followed by fields. Each field is prefixed with its byte length as a four-byte unsigned big-endian integer. Text is UTF-8 and keys and nonce use raw bytes. For auth, use `pvcontinuity-auth-v2|` followed by `authId`, client PID, client app, client key, server PID, server app, server key, nonce, comma-joined scopes and comma-joined save formats (empty if omitted). Sign those bytes with the client Ed25519 key. Bind the challenge to one exchange, expire it, and allow only an identical completion to poll a pending decision. Issue the token once and invalidate pending exchanges on revocation. Consent is shown only after verifying the identity signature.
 
-For pairing, the envelope and domain `pvcontinuity-pair-v2|` are reserved. The pairing profile must bind `pairId`, both peer IDs, app IDs, keys and the nonce, and prove possession of the six-digit code without exposing an offline code check. [SPAKE2](https://www.rfc-editor.org/rfc/rfc9382.html) is one candidate for review. The code proof, identity-signature bytes and mutual confirmation need their own agreed vectors before enabling `codePairing`. Same-owner proof and authenticated TLS also need separate profiles. Fixtures for the envelope do not advertise any of these features.
+The PIN profile uses SRP-6a with the RFC 5054 3072-bit group, SHA-256, a 32-byte random salt, 384-byte padded public values, and the padded-generator proof convention in swift-srp 2.4.1. Instantiate a single-use exchange only on local host approval. Display a random six-digit ASCII PIN on the host. Expire after two minutes and consume on the first completion, including failed attempts. Limit outstanding pairing requests and prompt frequency at the listener.
+
+The binding is UTF-8 `pvcontinuity-pair-v2|` followed by the auth transcript above using the pairing UUID as authId and empty scopes and formats. The SRP username is padded Base64 of SHA-256(binding). The challenge contains `pairId`, `expiresAt`, `nonce`, `server`, `salt` and `publicValue` (B). The client sends `pairId` and a `response` object containing `publicValue` (A), `proof` (M1) and its Ed25519 signature over binding || M1. The host verifies both, then returns `proof` (M2) and its signature over binding || M1 || M2. The client verifies both before remembering the host key. Pairing establishes identities. The host separately decides which scopes to grant in auth. Advertise codePairing only after wiring both confirmation and scoped authorization in the app.
+
+### Private CloudKit account proof
+
+On an authenticated, encrypted connection, a client may publish its signature over the current auth transcript to the shared container's private database. Use the default zone, record type `ContinuityAccountProof`, a Bytes field named `signature`, and record name `continuity-<client app>-<client pid>-<server app>-<server pid>`. The client signs with its own installation key. Reusing the slot bounds storage per pair. A concurrent exchange may replace the signature and require interactive approval.
+
+The host first verifies the signature over its live challenge. Only while that challenge awaits approval may it fetch the record by ID and compare the signature. A match allows the host's configured same-account scopes for this exchange. Expiry, denial, revocation and disabled sharing continue to apply. An unavailable database, missing record or mismatched signature leaves pairing available. Clear grants and challenges on account changes. Enable the feature only on an authenticated transport and after deploying the record type in the shared container. The private record contains no account name or bearer credential.
 
 ### Catalogue, transfers and continue
 
 | Request | Scope | Response |
 | --- | --- | --- |
-| `GET catalog?systems=&q=&limit=&cursor=` | `browse` | `catalogVersion`, `entries`, optional `nextCursor`. Require a nonempty CSV of full system IDs. Optional search, limit and cursor. |
-| `GET art?key=` | `browse` | Image bytes with the appropriate media type and an ETag. |
+| `GET catalog?systems=&q=&limit=&cursor=` | Public on a host-enabled LAN, otherwise `browse` | `catalogVersion`, `entries`, optional `nextCursor`. Require a nonempty CSV of full system IDs. Optional search, limit and cursor. |
+| `GET art?key=` | Public on a host-enabled LAN, otherwise `browse` | Image bytes with the appropriate media type and an ETag. |
 | `GET manifest?key=&include=` | `copy` | Manifest. Optional CSV `include` selects `saves`, `bios`, `extras`. Server applies grants and format compatibility. |
 | `GET file?key=&path=` | The scope that authorized the manifest | Approved file bytes. |
 | `GET session` | `continue` | Running game's `key` and `identity`. |
@@ -60,7 +75,7 @@ Catalogue entries contain `key`, `identity` and `hasArtwork`. The identity conta
 
 A manifest contains `key`, `identity` and ordered `files`. Each file has `path`, `kind`, `sizeBytes`, `sha256` and `required`. Put the primary game file first, then companions. Download order may prioritize small files. Kinds are `game`, `artwork`, `bios`, `extra.*`, `save.battery.<format>` and `save.state.<core>.<version>`. Optional unknown kinds may be skipped. Abort if a required kind is unsupported. For an offline package, `manifest.json` is at the ZIP root and descriptors refer to entries below `files/`.
 
-Paths are unique, game-relative UTF-8 paths with slash separators. Reject absolute paths, backslashes, empty segments, NULs and dot segments. Reject collisions on the receiving filesystem and stage under a receiver-owned directory. Match each file request against a manifest issued for the token and key. Do not expand the authorization using a guessed path. A response including saves needs an explicit saves grant and an advertised compatible format. Never send whole multi-game card or NAND images to another person. BIOS requires a same-owner opt-in.
+Paths are unique, game-relative UTF-8 paths with slash separators. Reject absolute paths, backslashes, empty segments, NULs and dot segments. Reject collisions on the receiving filesystem and stage under a receiver-owned directory. Match each file request against a manifest issued for the token, key and source. File requests may include `source=library` or `source=session` when the same game is offered through both routes. An unqualified request matching both returns 409. Do not expand the authorization using a guessed path. A response including saves needs an explicit saves grant and an advertised compatible format. Never send whole multi-game card or NAND images to another person. BIOS requires a same-owner opt-in.
 
 Support single byte ranges, including `bytes=N-`. On 206 use `Content-Range` and confirm the offset, length and total against the descriptor. On 416 send `Content-Range: bytes */<size>`. A 200 in response to a range starts the file over. On an invalid 206 or 416, discard the invalid resume offset. Cap restarts at two. Keep partial files out of importer paths and verify length and SHA-256 before publishing. Reuse the cached manifest for retries where the grant remains valid.
 
@@ -71,3 +86,5 @@ Errors use `{"error":{"code":"stableIdentifier","message":"Human-readable detail
 ## Fixtures
 
 `fixtures/discovery-*.txt` are decoded TXT items, one UTF-8 item per line, without DNS length octets. `fixtures/*.json` use HTTP envelopes with a method/path or status, optional headers and either a JSON body or binary `bodyBase64`. They are HTTP examples at the application layer and omit routine framing headers. The auth fixture includes a transcript and signature vector outside the HTTP envelopes. Only the examples in `fixtures/rejected.json` are deliberately invalid. Examples share synthetic identities and assets and can be consumed without running a server.
+
+A file request may include the manifest file’s lowercase `sha256` and `source=session|library` to select its approved snapshot. A host returns 409 when an unqualified path is ambiguous across sources or file versions. Each snapshot remains subject to the current sharing and authorization policy.

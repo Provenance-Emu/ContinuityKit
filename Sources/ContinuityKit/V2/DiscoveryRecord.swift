@@ -16,6 +16,8 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
 
     public let app: App
     public let peerID: String
+    /// Optional signing key for authenticating HTTPS before a PIN or a private account proof.
+    public let publicKey: Data?
     public let deviceType: String?
     public let capabilities: Set<Capability>
     /// Compact PVSystems identifiers, in advertised order.
@@ -39,12 +41,12 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
     }
 
     /// Constructs an advertisement for publication. The title may be shortened to fit a TXT item.
-    public init?(app: App, peerID: String, deviceType: String? = nil,
+    public init?(app: App, peerID: String, publicKey: Data? = nil, deviceType: String? = nil,
                  capabilities: Set<Capability> = [], systems: [String] = [],
                  catalogueVersionPrefix: String? = nil, origins: [URL] = [],
                  runningGame: RunningGame? = nil) {
         guard systems.allSatisfy(Self.isCompactSystem), origins.count <= 4 else { return nil }
-        let items = Self.encode(app: app, peerID: peerID, deviceType: deviceType,
+        let items = Self.encode(app: app, peerID: peerID, publicKey: publicKey, deviceType: deviceType,
                                 capabilities: capabilities, systems: systems,
                                 catalogueVersionPrefix: catalogueVersionPrefix,
                                 originStrings: origins.map(\.absoluteString), runningGame: runningGame)
@@ -64,6 +66,11 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
 
         guard fields["v"] == "2", let app = fields["app"].flatMap(App.init(rawValue:)),
               let pid = fields["pid"], Self.isLowerHex(pid, digits: 64) else { return nil }
+        if let encoded = fields["pk"] {
+            guard let key = Data(base64Encoded: encoded), key.count == 32,
+                  ContinuityV2AuthPeer.peerID(for: key) == pid else { return nil }
+            self.publicKey = key
+        } else { self.publicKey = nil }
         self.app = app
         self.peerID = pid
         self.deviceType = fields["dt"].flatMap { ["ip", "pd", "tv", "mc"].contains($0) ? $0 : nil }
@@ -87,7 +94,7 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
         var origins: [URL] = []
         for index in 0..<originCount {
             guard let value = fields["u\(index)"], let components = URLComponents(string: value),
-                  components.scheme == "http", let host = components.host, !host.isEmpty,
+                  (components.scheme == "http" || (components.scheme == "https" && self.publicKey != nil)), let host = components.host, !host.isEmpty,
                   components.user == nil, components.password == nil,
                   components.path.isEmpty, components.query == nil, components.fragment == nil,
                   let url = components.url else { return nil }
@@ -111,15 +118,16 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
 
     /// Encodes recognized fields as UTF-8 TXT items without DNS length octets.
     public var txtItems: [Data] {
-        Self.encode(app: app, peerID: peerID, deviceType: deviceType,
+        Self.encode(app: app, peerID: peerID, publicKey: publicKey, deviceType: deviceType,
                     capabilities: capabilities, systems: systems, catalogueVersionPrefix: catalogueVersionPrefix,
                     originStrings: originStrings, runningGame: runningGame)
     }
 
-    private static func encode(app: App, peerID: String, deviceType: String?,
+    private static func encode(app: App, peerID: String, publicKey: Data?, deviceType: String?,
                                capabilities: Set<Capability>, systems: [String], catalogueVersionPrefix: String?,
                                originStrings: [String], runningGame: RunningGame?) -> [Data] {
         var items = ["v=2", "app=\(app.rawValue)", "pid=\(peerID)"]
+        if let publicKey { items.append("pk=\(publicKey.base64EncodedString())") }
         if let deviceType { items.append("dt=\(deviceType)") }
         if !capabilities.isEmpty {
             items.append("cap=\(capabilities.map(\.rawValue).sorted().joined())")
@@ -156,7 +164,7 @@ public struct ContinuityV2DiscoveryRecord: Equatable, Sendable {
     }
 
     private static func isKnown(_ key: String) -> Bool {
-        if ["v", "app", "pid", "dt", "cap", "sys", "cv", "u0", "u1", "u2", "u3", "gs", "gk", "gt"].contains(key) {
+        if ["v", "app", "pid", "pk", "dt", "cap", "sys", "cv", "u0", "u1", "u2", "u3", "gs", "gk", "gt"].contains(key) {
             return true
         }
         guard key.hasPrefix("sys") else { return false }

@@ -28,6 +28,11 @@ public protocol ContinuityLibraryGrantStore: Sendable {
 /// JSON-file grant store, mirroring FileTrustStore (plain storage is fine —
 /// the file holds no key material, just peerId → grant strings).
 public actor FileLibraryGrantStore: ContinuityLibraryGrantStore {
+    private struct Snapshot: Codable {
+        let version: Int
+        let grants: [String: ContinuityLibraryGrant]
+    }
+
     private let fileURL: URL
     private var cached: [String: ContinuityLibraryGrant]?
 
@@ -61,10 +66,18 @@ public actor FileLibraryGrantStore: ContinuityLibraryGrantStore {
 
     private func load() -> [String: ContinuityLibraryGrant] {
         if let cached { return cached }
-        let grants = (try? Data(contentsOf: fileURL))
-            .flatMap { try? JSONDecoder().decode([String: ContinuityLibraryGrant].self, from: $0) } ?? [:]
-        cached = grants
-        return grants
+        guard let data = try? Data(contentsOf: fileURL) else { return [:] }
+        let decoder = JSONDecoder()
+        if let snapshot = try? decoder.decode(Snapshot.self, from: data), snapshot.version == 2 {
+            cached = snapshot.grants
+            return snapshot.grants
+        }
+        guard let legacy = try? decoder.decode([String: ContinuityLibraryGrant].self, from: data) else { return [:] }
+        // Older hosts also persisted .everything for self-reported account matches.
+        // Those entries have no provenance. Require fresh owner approval.
+        let migrated = legacy.filter { $0.value != .everything }
+        save(migrated)
+        return migrated
     }
 
     private func save(_ grants: [String: ContinuityLibraryGrant]) {
@@ -74,7 +87,7 @@ public actor FileLibraryGrantStore: ContinuityLibraryGrantStore {
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            try JSONEncoder().encode(grants).write(to: fileURL, options: .atomic)
+            try JSONEncoder().encode(Snapshot(version: 2, grants: grants)).write(to: fileURL, options: .atomic)
         } catch {
             // Grant writes failing silently would be a security-UX trap;
             // surface loudly in debug, degrade to session-only grants in release.

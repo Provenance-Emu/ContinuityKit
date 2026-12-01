@@ -95,7 +95,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
             }
             var headers = ["Authorization": "Bearer " + token, "Accept-Encoding": "identity"]
             if offset > 0 { headers["Range"] = "bytes=\(offset)-" }
-            var query = ["key": key, "path": file.path]
+            var query = ["key": key, "path": file.path, "sha256": file.sha256]
             query["source"] = source?.rawValue
             let request = try await urlRequest(.init(method: "GET", path: "/continuity/v2/file", query: query, headers: headers))
             let sink = PeerFileSink(peer: peer, handle: handle, offset: offset, total: file.sizeBytes, progress: progress)

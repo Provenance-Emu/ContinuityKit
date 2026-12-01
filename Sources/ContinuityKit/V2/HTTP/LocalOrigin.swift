@@ -18,6 +18,7 @@ enum LocalOrigin {
             guard !address.isIPv4, address.isLinkLocal else { return false }
             return interfaces.contains { $0.name == scope && $0.contains(address) }
         }
+        guard address.isIPv4 || !address.isLinkLocal else { return false }
         return interfaces.contains { $0.contains(address) }
     }
 
@@ -68,9 +69,10 @@ private final class BonjourAddressLookup: @unchecked Sendable {
     private func start(_ host: String) {
         let flags = DNSServiceFlags(kDNSServiceFlagsIncludeP2P | kDNSServiceFlagsForceMulticast)
         let status = DNSServiceGetAddrInfo(&service, flags, 0, 0, host, { _, flags, index, status, _, address, _, context in
-            guard status == kDNSServiceErr_NoError, flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0,
-                  let address, let context else { return }
+            guard let context else { return }
             let lookup = Unmanaged<BonjourAddressLookup>.fromOpaque(context).takeUnretainedValue()
+            guard status == kDNSServiceErr_NoError else { return lookup.finish(.failure(URLError(.cannotFindHost))) }
+            guard flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0, let address else { return }
             let interfaces = LANFilter.currentInterfaces().filter { if_nametoindex($0.name) == index }
             guard !interfaces.isEmpty else { return }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))

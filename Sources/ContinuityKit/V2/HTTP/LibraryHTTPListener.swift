@@ -98,6 +98,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         queue.sync {
             generation = UUID()
             handlerTasks.values.forEach { $0.task.cancel() }
+            handlerTasks.removeAll()
             listener?.cancel()
             listener = nil
             port = nil
@@ -172,6 +173,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         guard listener === dead else { return }
         generation = UUID()
         handlerTasks.values.forEach { $0.task.cancel() }
+        handlerTasks.removeAll()
         dead.cancel()
         listener = nil
         port = nil

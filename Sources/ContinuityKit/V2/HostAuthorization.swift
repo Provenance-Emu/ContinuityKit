@@ -77,6 +77,7 @@ public actor ContinuityV2HostAuthorization {
     private let policy: @Sendable (ContinuityV2AuthPeer) -> Policy
     private let now: @Sendable () -> Date
     private var exchanges: [String: Exchange] = [:]
+    private var recentAccountChecks: [(source: String, date: Date)] = []
     private var grants: [SHA256Digest: IssuedGrant] = [:]
 
     /// Policy must read current trust and sharing settings on every invocation.
@@ -182,12 +183,24 @@ public actor ContinuityV2HostAuthorization {
     /// Attempt automatic approval only after verifying the peer's signature and the
     /// transport's server identity. The host supplies its enabled same-account scopes.
     /// A false result leaves the ordinary PIN approval path available.
+    func isAwaitingApproval(_ id: String) -> Bool {
+        prune(at: now())
+        guard let exchange = exchanges[id], case .awaitingApproval = exchange.decision else { return false }
+        if case .deny = policy(exchange.client) { return false }
+        return true
+    }
+
     public func resolveSameAccount(
         authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
     ) async -> Bool {
         prune(at: now())
         guard !scopes.isEmpty, let exchange = exchanges[authId],
               case .awaitingApproval(let signature) = exchange.decision else { return false }
+        let time = now()
+        recentAccountChecks.removeAll { time.timeIntervalSince($0.date) >= 60 }
+        guard recentAccountChecks.count < 24,
+              recentAccountChecks.filter({ $0.source == exchange.source }).count < 4 else { return false }
+        recentAccountChecks.append((exchange.source, time))
         guard await proof.matches(client: exchange.client, server: server, signature: signature) else { return false }
         // CloudKit suspended this actor. resolveApproval rechecks expiry, revocation
         // and pending state, and complete rechecks live host policy before issuance.

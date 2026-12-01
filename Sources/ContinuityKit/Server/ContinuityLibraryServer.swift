@@ -59,6 +59,7 @@ public actor ContinuityLibraryServer {
     private var pullAllowlist: [String: FileDescriptor] = [:]
     private var routesRegistered = false
 
+    @available(*, deprecated, message: "Account hashes no longer grant access. Omit ownICloudHash and use independent peer approval.")
     public init(
         identity: ContinuityPeerIdentity,
         trustStore: any ContinuityTrustStore,
@@ -69,7 +70,23 @@ public actor ContinuityLibraryServer {
         pullProvider: (any ContinuityLibraryPullProviding)? = nil,
         pullPolicy: @escaping @Sendable () async -> Bool = { true },
         pullApprover: (any ContinuityLibraryPullApproving)? = nil,
-        ownICloudHash _: @escaping @Sendable () async -> String? = { nil }
+        ownICloudHash _: @escaping @Sendable () async -> String?
+    ) {
+        self.init(identity: identity, trustStore: trustStore, grantStore: grantStore, approver: approver,
+                  provider: provider, sharingEnabled: sharingEnabled, pullProvider: pullProvider,
+                  pullPolicy: pullPolicy, pullApprover: pullApprover)
+    }
+
+    public init(
+        identity: ContinuityPeerIdentity,
+        trustStore: any ContinuityTrustStore,
+        grantStore: any ContinuityLibraryGrantStore,
+        approver: any ContinuityLibraryBrowseApproving,
+        provider: any ContinuityLibraryProviding,
+        sharingEnabled: @escaping @Sendable () async -> Bool,
+        pullProvider: (any ContinuityLibraryPullProviding)? = nil,
+        pullPolicy: @escaping @Sendable () async -> Bool = { true },
+        pullApprover: (any ContinuityLibraryPullApproving)? = nil
     ) {
         self.identity = identity
         self.trustStore = trustStore

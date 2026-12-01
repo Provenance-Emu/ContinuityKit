@@ -57,7 +57,8 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
     }
 
     private func read(_ route: String, query: [URLQueryItem], etag: String?, maximumBytes: Int) async throws -> (Data, HTTPURLResponse) {
-        guard Self.isLocalOrigin(origin), var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { throw Failure.invalidOrigin }
+        let destination = try await LocalOrigin.resolve(origin, scheme: "http")
+        guard var parts = URLComponents(url: destination, resolvingAgainstBaseURL: false) else { throw Failure.invalidOrigin }
         parts.path = "/continuity/v2/" + route
         parts.queryItems = query
         guard let url = parts.url else { throw Failure.invalidQuery }
@@ -83,12 +84,7 @@ public struct ContinuityV2AnonymousCatalogueClient: Sendable {
     }
 
     private static func isLocalOrigin(_ origin: URL) -> Bool {
-        guard let parts = URLComponents(url: origin, resolvingAgainstBaseURL: false), parts.scheme == "http",
-              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil, parts.path.isEmpty,
-              let host = parts.host else { return false }
-        let literal = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
-        guard let address = IPAddressBytes(string: literal), !address.unmapped.isLoopback else { return false }
-        return LANFilter.isAllowed(address, interfaces: LANFilter.currentInterfaces())
+        LocalOrigin.accepts(origin, scheme: "http")
     }
 }
 

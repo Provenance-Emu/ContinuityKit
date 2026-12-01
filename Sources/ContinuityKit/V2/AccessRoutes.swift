@@ -27,7 +27,8 @@ public actor ContinuityV2AccessRoutes {
     private let accountScopes: @Sendable () -> Set<String>
     private let approveAccess: (@Sendable (ContinuityV2HostAuthorization.Approval) async -> Set<String>)?
     private var approvalTasks: [String: Task<Void, Never>] = [:]
-    private var presentingPair = false
+    private var approvalTail: String?
+    private var presentingPair: UUID?
     private var savingPeer: Task<Void, Error>?
     private var pairing: Pairing?
     private var nextPrompt = ContinuousClock.now
@@ -61,7 +62,10 @@ public actor ContinuityV2AccessRoutes {
     /// Call when disabling the listener or when the Apple account changes.
     public func reset() async {
         pairing = nil
+        presentingPair = nil
         approvalTasks.values.forEach { $0.cancel() }
+        approvalTasks.removeAll()
+        approvalTail = nil
         let save = savingPeer
         save?.cancel()
         await authorization.revokeAll()
@@ -82,12 +86,12 @@ public actor ContinuityV2AccessRoutes {
                       ["provenance", "ifly", "icube"].contains(client.app), client.name.utf8.count <= 128 else { return .error(400, "invalid peer") }
                 guard isAllowed(client) else { return .error(403, "pairing denied") }
                 let now = ContinuousClock.now
-                guard !presentingPair, savingPeer == nil, now >= nextPrompt, pairing.map({ $0.expires <= now }) ?? true else { return .error(429, "pairing busy") }
+                guard presentingPair == nil, savingPeer == nil, now >= nextPrompt, pairing.map({ $0.expires <= now }) ?? true else { return .error(429, "pairing busy") }
                 let id = UUID()
                 nextPrompt = now.advanced(by: .seconds(15))
                 pairing = Pairing(id: id, source: source, client: client, expires: now.advanced(by: .seconds(120)))
-                presentingPair = true
-                defer { presentingPair = false }
+                presentingPair = id
+                defer { if presentingPair == id { presentingPair = nil } }
                 let approved = await approvePairing(client)
                 guard let current = pairing, current.id == id else { return .error(410, "pairing expired") }
                 guard approved, isAllowed(client), current.expires > .now else {
@@ -140,10 +144,16 @@ public actor ContinuityV2AccessRoutes {
                        case .authorized(let token) = try await authorization.complete(authId: body.authId, signature: body.clientSignature) {
                         return try encode(token)
                     }
-                    if let approveAccess, approvalTasks.isEmpty {
+                    if let approveAccess {
+                        guard approvalTasks.count < 16 else { return .error(429, "approval queue full") }
+                        let previous = approvalTail.flatMap { approvalTasks[$0] }
+                        approvalTail = body.authId
                         approvalTasks[body.authId] = Task { [weak self, authorization] in
-                            let scopes = await approveAccess(approval)
-                            if !Task.isCancelled { _ = await authorization.resolveApproval(authId: body.authId, allowing: scopes) }
+                            await previous?.value
+                            if !Task.isCancelled, await authorization.isAwaitingApproval(body.authId) {
+                                let scopes = await approveAccess(approval)
+                                if !Task.isCancelled { _ = await authorization.resolveApproval(authId: body.authId, allowing: scopes) }
+                            }
                             await self?.finishedApproval(body.authId)
                         }
                     }
@@ -165,7 +175,10 @@ public actor ContinuityV2AccessRoutes {
         }
     }
 
-    private func finishedApproval(_ id: String) { approvalTasks[id] = nil }
+    private func finishedApproval(_ id: String) {
+        approvalTasks[id] = nil
+        if approvalTail == id { approvalTail = nil }
+    }
 
     private func isAllowed(_ client: ContinuityV2AuthPeer) -> Bool {
         if case .deny = policy(client) { return false }

@@ -280,7 +280,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                     "/continuity/v2/pair/start", "/continuity/v2/pair/complete"
                 ].contains(request.path)
                 guard request.header("Authorization") == nil, publicRead || pairing else {
-                    send(.error(403, "authenticated transport required"), on: connection, keepAlive: false)
+                    send(.error(403, "authenticated transport required"), on: connection, keepAlive: false, headOnly: request.method == "HEAD")
                     return
                 }
             }
@@ -294,7 +294,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 self.queue.async {
                     self.handlerTasks[id] = nil
                     guard self.connections[id] === connection else { return }
-                    self.send(response, on: connection, keepAlive: head.keepAlive) { [weak self] in
+                    self.send(response, on: connection, keepAlive: head.keepAlive, headOnly: request.method == "HEAD") { [weak self] in
                         self?.readRequest(on: connection, buffer: leftover)
                     }
                 }
@@ -322,7 +322,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
 
     // MARK: - Responses
 
-    private func send(_ response: ContinuityV2Response, on connection: NWConnection, keepAlive: Bool, next: (() -> Void)? = nil) {
+    private func send(_ response: ContinuityV2Response, on connection: NWConnection, keepAlive: Bool, headOnly: Bool = false, next: (() -> Void)? = nil) {
         let finish: (NWError?) -> Void = { error in
             if error != nil || !keepAlive {
                 connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
@@ -339,16 +339,22 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         switch response.body {
         case .data(let data):
             let head = HTTP1.responseHead(response, contentLength: Int64(data.count), keepAlive: keepAlive)
-            write(head + data, on: connection, completion: finish)
+            write(headOnly ? head : head + data, on: connection, completion: finish)
         case let .file(url, offset, length):
             guard let handle = try? FileHandle(forReadingFrom: url) else {
-                send(.error(404, "file unavailable"), on: connection, keepAlive: keepAlive, next: next)
+                send(.error(404, "file unavailable"), on: connection, keepAlive: keepAlive, headOnly: headOnly, next: next)
                 return
             }
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard let end = try? handle.seekToEnd(), let size = Int64(exactly: end) else {
+                try? handle.close()
+                send(.error(404, "file unavailable"), on: connection, keepAlive: false, headOnly: headOnly)
+                return
+            }
+            var invalidRange = ContinuityV2Response.error(416, "range not satisfiable")
+            invalidRange.headers["Content-Range"] = "bytes */\(size)"
             guard offset >= 0, offset <= size, length.map({ $0 >= 0 && $0 <= size - offset }) ?? true else {
                 try? handle.close()
-                send(.error(416, "range not satisfiable"), on: connection, keepAlive: false)
+                send(invalidRange, on: connection, keepAlive: false, headOnly: headOnly)
                 return
             }
             let total = length ?? (size - offset)
@@ -356,10 +362,15 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 try handle.seek(toOffset: UInt64(offset))
             } catch {
                 try? handle.close()
-                send(.error(416, "range not satisfiable"), on: connection, keepAlive: keepAlive, next: next)
+                send(invalidRange, on: connection, keepAlive: keepAlive, headOnly: headOnly, next: next)
                 return
             }
             let head = HTTP1.responseHead(response, contentLength: total, keepAlive: keepAlive)
+            if headOnly {
+                try? handle.close()
+                write(head, on: connection, completion: finish)
+                return
+            }
             write(head, on: connection) { [weak self] error in
                 guard error == nil else {
                     try? handle.close()

@@ -76,22 +76,24 @@ public actor FileLibraryGrantStore: ContinuityLibraryGrantStore {
         // Older hosts also persisted .everything for self-reported account matches.
         // Those entries have no provenance. Require fresh owner approval.
         let migrated = legacy.filter { $0.value != .everything }
-        save(migrated)
+        // A read-only volume may defer the rewrite. Every read still applies the migration.
+        cached = migrated
+        try? persist(migrated)
         return migrated
     }
 
     private func save(_ grants: [String: ContinuityLibraryGrant]) {
         cached = grants
-        do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try JSONEncoder().encode(Snapshot(version: 2, grants: grants)).write(to: fileURL, options: .atomic)
-        } catch {
+        do { try persist(grants) } catch {
             // Grant writes failing silently would be a security-UX trap;
             // surface loudly in debug, degrade to session-only grants in release.
             assertionFailure("FileLibraryGrantStore write failed: \(error)")
         }
     }
+
+    private func persist(_ grants: [String: ContinuityLibraryGrant]) throws {
+        try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(Snapshot(version: 2, grants: grants)).write(to: fileURL, options: .atomic)
+    }
+
 }

@@ -156,7 +156,7 @@ enum HTTP1 {
         guard let text = String(data: data, encoding: .utf8) else { throw ParseError.malformed }
         var lines = text.components(separatedBy: "\r\n")
         let requestLine = lines.removeFirst().split(separator: " ", omittingEmptySubsequences: true)
-        guard requestLine.count == 3, requestLine[2].hasPrefix("HTTP/1.") else { throw ParseError.malformed }
+        guard requestLine.count == 3, ["HTTP/1.0", "HTTP/1.1"].contains(requestLine[2]) else { throw ParseError.malformed }
         var headers: [String: String] = [:]
         for line in lines where !line.isEmpty {
             guard let colon = line.firstIndex(of: ":") else { throw ParseError.malformed }
@@ -201,6 +201,10 @@ enum HTTP1 {
         )
     }
 
+    static func permitsResponseBody(status: Int) -> Bool {
+        status >= 200 && status != 204 && status != 304
+    }
+
     /// The status line and headers of `response`, with `Content-Length` and
     /// `Connection` filled in.
     static func responseHead(_ response: ContinuityV2Response, contentLength: Int64, keepAlive: Bool) -> Data {
@@ -213,7 +217,7 @@ enum HTTP1 {
                   names.insert(normalized).inserted else { continue }
             headers[name] = value
         }
-        if response.status != 304 { headers["Content-Length"] = String(contentLength) }
+        if permitsResponseBody(status: response.status) { headers["Content-Length"] = String(contentLength) }
         headers["Connection"] = keepAlive ? "keep-alive" : "close"
         if !names.contains("content-type"), contentLength > 0 {
             headers["Content-Type"] = "application/octet-stream"

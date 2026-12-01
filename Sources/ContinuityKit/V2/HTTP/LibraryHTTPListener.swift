@@ -333,6 +333,10 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 next?()
             }
         }
+        guard HTTP1.permitsResponseBody(status: response.status) else {
+            write(HTTP1.responseHead(response, contentLength: 0, keepAlive: keepAlive), on: connection, completion: finish)
+            return
+        }
         switch response.body {
         case .data(let data):
             let head = HTTP1.responseHead(response, contentLength: Int64(data.count), keepAlive: keepAlive)

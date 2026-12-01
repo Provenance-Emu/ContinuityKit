@@ -97,6 +97,7 @@ public struct ContinuityV2AccessClient: Sendable {
     }
 
     private func decode<T: Decodable>(_ response: ContinuityResponse) throws -> T {
+        if response.status == 410 { throw Failure.expired }
         if response.status == 401 { throw Failure.pairingRequired }
         guard response.status == 200 else { throw Failure.httpStatus(response.status) }
         guard response.body.count <= 16 * 1024 else { throw Failure.invalidResponse }

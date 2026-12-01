@@ -51,6 +51,7 @@ public actor ContinuityV2TransferRoutes {
     private let provider: any ContinuityV2TransferProviding
     private let authorization: ContinuityV2HostAuthorization
     private let sharingEnabled: @Sendable () -> Bool
+    private let sessionSharingEnabled: @Sendable () -> Bool
     private let sharesBIOS: @Sendable () -> Bool
     private let sessions: (any ContinuityV2SessionProviding)?
     private var expiryTask: Task<Void, Never>?
@@ -59,8 +60,9 @@ public actor ContinuityV2TransferRoutes {
 
     public init(provider: any ContinuityV2TransferProviding, authorization: ContinuityV2HostAuthorization,
                 sharingEnabled: @escaping @Sendable () -> Bool, sharesBIOS: @escaping @Sendable () -> Bool = { false },
-                sessions: (any ContinuityV2SessionProviding)? = nil) {
+                sessions: (any ContinuityV2SessionProviding)? = nil, sessionSharingEnabled: (@Sendable () -> Bool)? = nil) {
         self.sessions = sessions
+        self.sessionSharingEnabled = sessionSharingEnabled ?? sharingEnabled
         self.provider = provider
         self.authorization = authorization
         self.sharingEnabled = sharingEnabled
@@ -89,6 +91,7 @@ public actor ContinuityV2TransferRoutes {
         guard await authorization.hasValidToken(token) else { return .error(401, "invalid token") }
         approved = approved.filter { $0.value.expires > .now }
         if request.path == "/continuity/v2/session" || request.path == "/continuity/v2/session/mint" {
+            guard sessionSharingEnabled() else { return .error(404, "session sharing disabled") }
             return await session(request, token: token)
         }
         guard request.method == "GET", let game = request.query["key"], !game.isEmpty else { return .error(400, "game key required") }
@@ -135,11 +138,13 @@ public actor ContinuityV2TransferRoutes {
             let available: Bool
             switch issued.origin {
             case .library: available = await provider.isShared(key: game) && sharingEnabled()
-            case .session(let id): available = await sessions?.currentSession()?.id == id
+            case .session(let id): available = await sessions?.currentSession()?.id == id && sessionSharingEnabled()
             }
             guard available, let grant = await authorization.authorize(token: token, requiring: issued.origin.scope),
                   allowed(descriptor.kind, include: ["saves", "bios", "extras"], grant: grant)
             else { return .error(403, "access revoked") }
+            if case .session = issued.origin, !sessionSharingEnabled() { return .error(403, "access revoked") }
+            if case .library = issued.origin, !sharingEnabled() { return .error(403, "access revoked") }
             guard let size = Int64(exactly: descriptor.sizeBytes),
                   let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
@@ -170,7 +175,7 @@ public actor ContinuityV2TransferRoutes {
         if request.path == "/continuity/v2/session" {
             guard request.method == "GET" else { return .error(405, "GET required") }
             guard await authorization.authorize(token: token, requiring: "continue") != nil else { return .error(403, "access revoked") }
-            guard let latest = await sessions.currentSession(), latest.id == active.id else { return .error(409, "session changed", code: "sessionChanged") }
+            guard let latest = await sessions.currentSession(), latest.id == active.id, sessionSharingEnabled() else { return .error(409, "session changed", code: "sessionChanged") }
             return encoded(latest.description)
         }
         guard request.method == "POST" else { return .error(405, "POST required") }
@@ -189,6 +194,7 @@ public actor ContinuityV2TransferRoutes {
                   transfer.manifest.files.allSatisfy({ file in
                       allowed(file.kind, include: ["saves"], grant: current) && transfer.files[file.path]?.isFileURL == true
                   }) else { return .error(403, "access revoked") }
+            guard await sessions.currentSession()?.id == active.id, sessionSharingEnabled() else { return .error(409, "session changed", code: "sessionChanged") }
             guard approved[key] != nil || approved.count < 128 else { return .error(429, "too many active transfers") }
             approved[key] = Approved(origin: .session(active.id), transfer: transfer, expires: .now.advanced(by: .seconds(3600)))
             scheduleExpiry()

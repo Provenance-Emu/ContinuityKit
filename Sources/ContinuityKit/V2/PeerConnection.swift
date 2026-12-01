@@ -9,7 +9,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
     private let session: URLSession
 
     public init(origin: URL, peer: ContinuityV2AuthPeer) throws {
-        guard Self.lanOrigin(origin), peer.pid == ContinuityV2AuthPeer.peerID(for: peer.publicKey),
+        guard LocalOrigin.accepts(origin, scheme: "https"), peer.pid == ContinuityV2AuthPeer.peerID(for: peer.publicKey),
               peer.publicKey.count == 32 else { throw URLError(.badURL) }
         self.origin = origin
         self.peer = peer
@@ -97,7 +97,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
             if offset > 0 { headers["Range"] = "bytes=\(offset)-" }
             var query = ["key": key, "path": file.path]
             query["source"] = source?.rawValue
-            let request = try urlRequest(.init(method: "GET", path: "/continuity/v2/file", query: query, headers: headers))
+            let request = try await urlRequest(.init(method: "GET", path: "/continuity/v2/file", query: query, headers: headers))
             let sink = PeerFileSink(peer: peer, handle: handle, offset: offset, total: file.sizeBytes, progress: progress)
             do {
                 try await sink.receive(request, configuration: session.configuration)
@@ -117,9 +117,10 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
         }
     }
 
-    private func urlRequest(_ wire: ContinuityV2Request) throws -> URLRequest {
-        guard Self.lanOrigin(origin), wire.path.hasPrefix("/continuity/v2/"),
-              var components = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
+    private func urlRequest(_ wire: ContinuityV2Request) async throws -> URLRequest {
+        let destination = try await LocalOrigin.resolve(origin, scheme: "https")
+        guard wire.path.hasPrefix("/continuity/v2/"),
+              var components = URLComponents(url: destination, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         components.path = wire.path
         if !wire.query.isEmpty { components.queryItems = wire.query.map { URLQueryItem(name: $0.key, value: $0.value) } }
         guard let url = components.url else { throw URLError(.badURL) }
@@ -133,7 +134,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
     }
 
     private func open(_ wire: ContinuityV2Request) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
-        let request = try urlRequest(wire)
+        let request = try await urlRequest(wire)
         let (bytes, result) = try await session.bytes(for: request)
         guard let http = result as? HTTPURLResponse, http.url == request.url else {
             bytes.task.cancel()
@@ -142,11 +143,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
         return (bytes, http)
     }
 
-    private static func lanOrigin(_ url: URL) -> Bool {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.scheme == "https" else { return false }
-        parts.scheme = "http"
-        return parts.url.map(ContinuityV2AnonymousCatalogueClient.isLocalOrigin) ?? false
-    }
+
 }
 
 private class PeerDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

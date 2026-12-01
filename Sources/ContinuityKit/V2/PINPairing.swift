@@ -8,7 +8,9 @@ public enum ContinuityV2PINPairing {
     public enum Failure: Error { case invalidExchange }
 
     public struct Challenge: Codable, Sendable {
+        enum CodingKeys: String, CodingKey { case id = "pairId", expiresAt, nonce, server, salt, publicValue }
         public let id: String
+        public let expiresAt: Date
         public let nonce: Data
         public let server: ContinuityV2AuthPeer
         public let salt: Data
@@ -70,7 +72,7 @@ public enum ContinuityV2PINPairing {
             self.verifier = verifier
             self.keys = keys
             self.displayPIN = pin
-            self.challenge = Challenge(id: id, nonce: nonce, server: server, salt: Data(salt), publicValue: Data(keys.public.bytes))
+            self.challenge = Challenge(id: id, expiresAt: Date().addingTimeInterval(120), nonce: nonce, server: server, salt: Data(salt), publicValue: Data(keys.public.bytes))
         }
 
         /// After success the host may remember the client's public key. A new

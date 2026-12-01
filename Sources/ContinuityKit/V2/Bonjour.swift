@@ -51,7 +51,12 @@ public enum ContinuityV2Bonjour {
                           advertisement.peerID != localPeerID else { return nil }
                     return Peer(endpoint: result.endpoint, name: name, advertisement: advertisement)
                 }
-                continuation.yield(peers.sorted { ($0.name, $0.advertisement.peerID) < ($1.name, $1.advertisement.peerID) })
+                let ordered = peers.sorted {
+                    ($0.name, $0.advertisement.app.rawValue, $0.advertisement.peerID, $0.endpoint.debugDescription)
+                        < ($1.name, $1.advertisement.app.rawValue, $1.advertisement.peerID, $1.endpoint.debugDescription)
+                }
+                var seen: Set<String> = []
+                continuation.yield(ordered.filter { seen.insert($0.advertisement.app.rawValue + ":" + $0.advertisement.peerID).inserted })
             }
             browser.stateUpdateHandler = { state in
                 switch state {

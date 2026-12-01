@@ -40,6 +40,20 @@ public struct ContinuityV2CatalogueRoutes: Sendable {
     private let authorization: ContinuityV2HostAuthorization
     private let sharingEnabled: @Sendable () -> Bool
     private let allowsAnonymousBrowse: @Sendable () -> Bool
+    private actor SortedCatalogue {
+        var version: String?
+        var entries: [ContinuityV2CatalogueEntry] = []
+
+        func ordered(version: String, entries: [ContinuityV2CatalogueEntry]) -> [ContinuityV2CatalogueEntry] {
+            if self.version != version {
+                self.entries = entries.sorted { $0.key < $1.key }
+                self.version = version
+            }
+            return self.entries
+        }
+    }
+
+    private let sortedCatalogue = SortedCatalogue()
     private let cursorKey = SymmetricKey(size: .bits256)
     public static let maxPageSize = 50
 
@@ -64,12 +78,13 @@ public struct ContinuityV2CatalogueRoutes: Sendable {
                 guard !systems.isEmpty, let limit = Int(request.query["limit"] ?? String(Self.maxPageSize)),
                       (1...Self.maxPageSize).contains(limit) else { return .error(400, "invalid systems or limit") }
                 let snapshot = try await provider.catalogue()
-                result = try page(request, version: snapshot.version, entries: snapshot.entries, systems: systems, limit: limit)
+                let entries = await sortedCatalogue.ordered(version: snapshot.version, entries: snapshot.entries)
+                result = try page(request, version: snapshot.version, entries: entries, systems: systems, limit: limit)
             case "/continuity/v2/art":
                 guard let key = request.query["key"], !key.isEmpty else { return .error(400, "missing artwork key") }
                 guard try await provider.isArtworkShared(for: key),
                       let image = try await provider.artwork(for: key), try await provider.isArtworkShared(for: key) else { return .error(404, "artwork unavailable") }
-                guard ["image/png", "image/jpeg", "image/webp", "image/heic", "image/gif"].contains(image.contentType) else {
+                guard image.data.count <= 8 << 20, ["image/png", "image/jpeg", "image/webp", "image/heic", "image/gif"].contains(image.contentType) else {
                     return .error(404, "artwork unavailable")
                 }
                 result = cached(image.data, type: image.contentType, request: request)
@@ -91,7 +106,7 @@ public struct ContinuityV2CatalogueRoutes: Sendable {
         let search = request.query["q"] ?? ""
         let filtered = entries.filter {
             systems.contains($0.identity.system) && (search.isEmpty || $0.identity.title.localizedCaseInsensitiveContains(search))
-        }.sorted { $0.key < $1.key }
+        }
         let binding = [version, request.header("Authorization") ?? "", systems.sorted().joined(separator: ","), search, String(limit)]
         func cursor(_ offset: Int) throws -> String {
             let message = try JSONEncoder().encode(binding + [String(offset)])

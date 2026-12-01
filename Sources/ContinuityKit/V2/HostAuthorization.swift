@@ -60,12 +60,13 @@ public actor ContinuityV2HostAuthorization {
         let requested: Set<String>
         let saveFormats: [String]
         let expiresAt: Date
-        var verifiedSameAccount = false
+        var accountScopes: (@Sendable () -> Set<String>)?
         var decision: Decision = .awaitingSignature
     }
 
     private struct IssuedGrant {
         let grant: Grant
+        let accountScopes: (@Sendable () -> Set<String>)?
         let requiresTrustedPolicy: Bool
         let expiresAt: Date
     }
@@ -157,7 +158,7 @@ public actor ContinuityV2HostAuthorization {
             case .grant(let current):
                 // An account proof confirms ownership without taking away scopes
                 // the owner already granted this app. Trust revocation still wins.
-                let effective = exchange.verifiedSameAccount ? current : allowed.intersection(current)
+                let effective = exchange.accountScopes != nil ? current : allowed.intersection(current)
                 return try issue(authId: authId, exchange: exchange, allowed: effective, at: time, requiresTrustedPolicy: true)
             }
         }
@@ -196,8 +197,15 @@ public actor ContinuityV2HostAuthorization {
     public func resolveSameAccount(
         authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
     ) async -> Bool {
+        await resolveSameAccount(authId: authId, proof: proof, allowing: { scopes })
+    }
+
+    public func resolveSameAccount(
+        authId: String, proof: ContinuityV2PrivateAccountProof,
+        allowing accountScopes: @escaping @Sendable () -> Set<String>
+    ) async -> Bool {
         prune(at: now())
-        guard !scopes.isEmpty, let exchange = exchanges[authId],
+        guard let exchange = exchanges[authId], !exchange.requested.isDisjoint(with: accountScopes()),
               case .awaitingApproval(let signature) = exchange.decision else { return false }
         let time = now()
         recentAccountChecks.removeAll { time.timeIntervalSince($0.date) >= 60 }
@@ -207,19 +215,16 @@ public actor ContinuityV2HostAuthorization {
         guard await proof.matches(client: exchange.client, server: server, signature: signature) else { return false }
         // CloudKit suspended this actor. resolveApproval rechecks expiry, revocation
         // and pending state, and complete rechecks live host policy before issuance.
-        guard resolveApproval(authId: authId, allowing: scopes) else { return false }
-        exchanges[authId]?.verifiedSameAccount = true
+        let allowed = exchange.requested.intersection(accountScopes())
+        guard !allowed.isEmpty, resolveApproval(authId: authId, allowing: allowed) else { return false }
+        exchanges[authId]?.accountScopes = accountScopes
         return true
     }
 
     public func hasValidToken(_ token: String) -> Bool {
         prune(at: now())
         guard let issued = grants[SHA256.hash(data: Data(token.utf8))] else { return false }
-        switch policy(issued.grant.client) {
-        case .deny: return false
-        case .ask: return !issued.requiresTrustedPolicy
-        case .grant: return true
-        }
+        return !effectiveScopes(for: issued).isEmpty
     }
 
     /// Checks a scoped bearer grant against live policy. The same peer may hold separate app grants.
@@ -227,14 +232,22 @@ public actor ContinuityV2HostAuthorization {
         prune(at: now())
         guard let issued = grants[SHA256.hash(data: Data(token.utf8))] else { return nil }
         let grant = issued.grant
-        let effective: Set<String>
-        switch policy(grant.client) {
-        case .deny: return nil
-        case .ask: effective = issued.requiresTrustedPolicy ? [] : grant.scopes
-        case .grant(let current): effective = current.intersection(grant.scopes)
-        }
+        let effective = effectiveScopes(for: issued)
         guard effective.contains(scope) else { return nil }
-        return Grant(client: grant.client, scopes: effective, saveFormats: grant.saveFormats, verifiedSameAccount: grant.verifiedSameAccount)
+        return Grant(client: grant.client, scopes: effective, saveFormats: grant.saveFormats,
+                     verifiedSameAccount: issued.accountScopes?().contains(scope) == true)
+    }
+
+    private func effectiveScopes(for issued: IssuedGrant) -> Set<String> {
+        let scopes = issued.grant.scopes
+        switch policy(issued.grant.client) {
+        case .deny: return []
+        case .ask:
+            guard !issued.requiresTrustedPolicy else { return [] }
+            return issued.accountScopes.map { scopes.intersection($0()) } ?? scopes
+        case .grant(let current):
+            return current.intersection(scopes)
+        }
     }
 
     /// Revokes all grants and exchanges for this signing identity across its apps.
@@ -260,7 +273,8 @@ public actor ContinuityV2HostAuthorization {
     }
 
     private func issue(authId: String, exchange: Exchange, allowed: Set<String>, at time: Date, requiresTrustedPolicy: Bool = false) throws -> Completion {
-        let scopes = exchange.requested.intersection(allowed)
+        let current = requiresTrustedPolicy ? allowed : (exchange.accountScopes.map { allowed.intersection($0()) } ?? allowed)
+        let scopes = exchange.requested.intersection(current)
         guard !scopes.isEmpty else {
             exchanges[authId] = nil
             throw Failure.denied
@@ -268,8 +282,8 @@ public actor ContinuityV2HostAuthorization {
         guard grants.count < 16 else { throw Failure.capacityReached }
         let token = BearerTokenValidator.mintToken()
         let expiresAt = time.addingTimeInterval(Self.tokenLifetime)
-        let grant = Grant(client: exchange.client, scopes: scopes, saveFormats: exchange.saveFormats, verifiedSameAccount: exchange.verifiedSameAccount)
-        grants[SHA256.hash(data: Data(token.utf8))] = IssuedGrant(grant: grant, requiresTrustedPolicy: requiresTrustedPolicy, expiresAt: expiresAt)
+        let grant = Grant(client: exchange.client, scopes: scopes, saveFormats: exchange.saveFormats, verifiedSameAccount: exchange.accountScopes != nil)
+        grants[SHA256.hash(data: Data(token.utf8))] = IssuedGrant(grant: grant, accountScopes: exchange.accountScopes, requiresTrustedPolicy: requiresTrustedPolicy, expiresAt: expiresAt)
         exchanges[authId] = nil
         return .authorized(Token(token: token, scopes: scopes.sorted(), expiresAt: expiresAt))
     }

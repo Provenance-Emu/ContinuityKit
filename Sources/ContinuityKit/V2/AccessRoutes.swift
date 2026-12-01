@@ -134,7 +134,7 @@ public actor ContinuityV2AccessRoutes {
                 if case .needsApproval(let approval) = result {
                     var resolved = false
                     if checkAccount, let accountProof {
-                        resolved = await authorization.resolveSameAccount(authId: body.authId, proof: accountProof, allowing: accountScopes())
+                        resolved = await authorization.resolveSameAccount(authId: body.authId, proof: accountProof, allowing: accountScopes)
                         // Account verification can be unavailable even for a trusted device.
                         if !resolved, sharingEnabled(), let token = try await authorization.issueForTrustedPeer(authId: body.authId, signature: body.clientSignature) {
                             return try encode(token)

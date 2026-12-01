@@ -39,7 +39,11 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         set { boundPort.withLock { $0 = newValue } }
     }
     private var generation = UUID()
-    private var handlerTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private struct PendingHandler {
+        let source: IPAddressBytes
+        let task: Task<Void, Never>
+    }
+    private var handlerTasks: [ObjectIdentifier: PendingHandler] = [:]
     /// Called once, off the caller's thread, when a listener that was `.ready` fails on its
     /// own (iOS defuncts suspended apps' sockets). `port` is already `nil` by then.
     private let onUnexpectedStop: (@Sendable () -> Void)?
@@ -102,7 +106,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     public func stop() {
         queue.sync {
             generation = UUID()
-            handlerTasks.values.forEach { $0.cancel() }
+            handlerTasks.values.forEach { $0.task.cancel() }
             listener?.cancel()
             listener = nil
             port = nil
@@ -176,7 +180,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     private func listenerDied(_ dead: NWListener) {
         guard listener === dead else { return }
         generation = UUID()
-        handlerTasks.values.forEach { $0.cancel() }
+        handlerTasks.values.forEach { $0.task.cancel() }
         dead.cancel()
         listener = nil
         port = nil
@@ -200,7 +204,9 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     // MARK: - Connections (queue-confined)
 
     private func accept(_ connection: NWConnection) {
-        guard connections.count < 32, handlerTasks.count < 32, let remote = Self.remoteAddress(of: connection), LANFilter.isAllowed(remote, interfaces: interfaces()) else {
+        guard connections.count < 32, handlerTasks.count < 32, let remote = Self.remoteAddress(of: connection), LANFilter.isAllowed(remote, interfaces: interfaces()),
+              connections.values.filter({ Self.remoteAddress(of: $0)?.unmapped == remote.unmapped }).count < 8,
+              handlerTasks.values.filter({ $0.source == remote.unmapped }).count < 8 else {
             Logger(subsystem: "org.provenance-emu.ContinuityKit", category: "listener").debug("Library sharing: \(self.name) refused \(String(describing: connection.endpoint))")
             connection.cancel()
             return
@@ -210,7 +216,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
             case .failed, .cancelled:
-                self?.handlerTasks[id]?.cancel()
+                self?.handlerTasks[id]?.task.cancel()
                 self?.connections[id] = nil
             default:
                 break
@@ -231,13 +237,13 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     }
 
     /// Reads until a full head (and its body) is buffered, then serves it.
-    private func readRequest(on connection: NWConnection, buffer: Data) {
+    private func readRequest(on connection: NWConnection, buffer: Data, deadline: DispatchTime = .now() + idleTimeout) {
         if let range = buffer.range(of: HTTP1.headTerminator) {
             let headData = buffer[buffer.startIndex..<range.lowerBound]
             let rest = buffer[range.upperBound...]
             do {
                 let head = try HTTP1.parseHead(Data(headData))
-                readBody(on: connection, head: head, buffer: Data(rest))
+                readBody(on: connection, head: head, buffer: Data(rest), deadline: deadline)
             } catch let error as HTTP1.ParseError {
                 let status: Int
                 switch error {
@@ -255,12 +261,12 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             send(.error(431, "request head too large"), on: connection, keepAlive: false)
             return
         }
-        receive(on: connection) { [weak self] data in
-            self?.readRequest(on: connection, buffer: buffer + data)
+        receive(on: connection, deadline: deadline) { [weak self] data in
+            self?.readRequest(on: connection, buffer: buffer + data, deadline: deadline)
         }
     }
 
-    private func readBody(on connection: NWConnection, head: HTTP1.Head, buffer: Data) {
+    private func readBody(on connection: NWConnection, head: HTTP1.Head, buffer: Data, deadline: DispatchTime) {
         let needed = head.contentLength
         if buffer.count >= needed {
             let body = needed > 0 ? Data(buffer.prefix(needed)) : nil
@@ -289,8 +295,9 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             }
             let handler = handler
             let id = ObjectIdentifier(connection)
-            guard handlerTasks.count < 32 else { connection.cancel(); return }
-            handlerTasks[id] = Task { [weak self] in
+            guard let source = Self.remoteAddress(of: connection)?.unmapped, handlerTasks.count < 32,
+                  handlerTasks.values.filter({ $0.source == source }).count < 8 else { connection.cancel(); return }
+            let task = Task { [weak self] in
                 let response = await handler(request)
                 guard let self else { return }
                 self.queue.async {
@@ -301,16 +308,17 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                     }
                 }
             }
+            handlerTasks[id] = PendingHandler(source: source, task: task)
             return
         }
-        receive(on: connection) { [weak self] data in
-            self?.readBody(on: connection, head: head, buffer: buffer + data)
+        receive(on: connection, deadline: deadline) { [weak self] data in
+            self?.readBody(on: connection, head: head, buffer: buffer + data, deadline: deadline)
         }
     }
 
-    private func receive(on connection: NWConnection, then: @escaping (Data) -> Void) {
+    private func receive(on connection: NWConnection, deadline: DispatchTime, then: @escaping (Data) -> Void) {
         let timeout = DispatchWorkItem { connection.cancel() }
-        queue.asyncAfter(deadline: .now() + Self.idleTimeout, execute: timeout)
+        queue.asyncAfter(deadline: deadline, execute: timeout)
         connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
             timeout.cancel()
             if let data, !data.isEmpty {

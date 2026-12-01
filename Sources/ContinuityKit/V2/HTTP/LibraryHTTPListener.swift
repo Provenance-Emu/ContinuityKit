@@ -27,6 +27,9 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     public let name: String
     private let allowsAnonymousBrowse: @Sendable () -> Bool
     private let tlsIdentity: sec_identity_t?
+    private let identityProvider: (@Sendable () throws -> sec_identity_t)?
+    private var advertisement: NWListener.Service?
+    private var renewal: DispatchWorkItem?
     private let handler: ContinuityV2RequestHandler
     private let interfaces: @Sendable () -> [LocalInterfaceAddress]
     private let queue: DispatchQueue
@@ -52,9 +55,12 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     ///   - name: For logs ("iFly dialect").
     ///   - interfaces: The LAN filter's interface list, read per connection so
     ///     a network change applies at once. Tests pass a fixed list.
+    /// Supply a provider for long-running TLS listeners. It should mint a fresh
+    /// seven-day peer certificate on each call using the same signing identity.
     public init(
         name: String,
         tlsIdentity: sec_identity_t? = nil,
+        identityProvider: (@Sendable () throws -> sec_identity_t)? = nil,
         allowsAnonymousBrowse: @escaping @Sendable () -> Bool = { false },
         interfaces: @escaping @Sendable () -> [LocalInterfaceAddress] = { LANFilter.currentInterfaces() },
         onUnexpectedStop: (@Sendable () -> Void)? = nil,
@@ -62,6 +68,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     ) {
         self.allowsAnonymousBrowse = allowsAnonymousBrowse
         self.tlsIdentity = tlsIdentity
+        self.identityProvider = identityProvider
         self.name = name
         self.handler = handler
         self.interfaces = interfaces
@@ -98,14 +105,18 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
     /// must receive a fresh record, whose origins can then include its new port.
     public func advertise(_ record: ContinuityV2DiscoveryRecord?, serviceName: String) throws {
         try queue.sync {
-            guard let listener else { throw NWError.posix(.ENOTCONN) }
-            listener.service = record?.bonjourService(name: serviceName)
+            guard listener != nil || port != nil else { throw NWError.posix(.ENOTCONN) }
+            advertisement = record?.bonjourService(name: serviceName)
+            listener?.service = advertisement
         }
     }
 
     public func stop() {
         queue.sync {
             generation = UUID()
+            renewal?.cancel()
+            renewal = nil
+            advertisement = nil
             handlerTasks.values.forEach { $0.task.cancel() }
             listener?.cancel()
             listener = nil
@@ -119,7 +130,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
 
     private func bind(_ port: NWEndpoint.Port, generation: UUID) async throws {
         let parameters: NWParameters
-        if let tlsIdentity {
+        if let tlsIdentity = try identityProvider?() ?? tlsIdentity {
             let tls = NWProtocolTLS.Options()
             sec_protocol_options_set_local_identity(tls.securityProtocolOptions, tlsIdentity)
             sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
@@ -146,6 +157,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                         return
                     }
                     self.port = port.rawValue
+                    if self.identityProvider != nil { self.scheduleRenewal(port, generation: generation) }
                     continuation.resume()
                 case .failed(let error), .waiting(let error):
                     guard !resumed else {
@@ -171,9 +183,36 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
                 guard self.generation == generation else { continuation.resume(throwing: CancellationError()); return }
                 guard self.listener == nil else { continuation.resume(throwing: NWError.posix(.EALREADY)); return }
                 self.listener = listener
+                listener.service = self.advertisement
                 listener.start(queue: queue)
             }
         }
+    }
+
+    // The Network framework snapshots TLS options on bind. Renew only the
+    // listening socket, leaving accepted connections and their transfers alive.
+    private func scheduleRenewal(_ port: NWEndpoint.Port, generation: UUID) {
+        renewal?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == generation, let previous = self.listener else { return }
+            previous.cancel()
+            self.listener = nil
+            Task {
+                do {
+                    try await self.bind(port, generation: generation)
+                } catch {
+                    self.queue.async {
+                        guard self.generation == generation else { return }
+                        self.generation = UUID()
+                        self.port = nil
+                        self.advertisement = nil
+                        if let notify = self.onUnexpectedStop { DispatchQueue.global().async(execute: notify) }
+                    }
+                }
+            }
+        }
+        renewal = item
+        queue.asyncAfter(deadline: .now() + .seconds(6 * 86400), execute: item)
     }
 
     /// On `queue`. Drops the dead socket so `port` stops naming a port another app may take.
@@ -281,7 +320,7 @@ public final class ContinuityV2LANListener: @unchecked Sendable {
             }
             // The cleartext listener serves discovery, public browsing and the PIN
             // exchange. Protect bearer credentials and private operations with TLS.
-            if tlsIdentity == nil {
+            if tlsIdentity == nil && identityProvider == nil {
                 let publicRead = request.method == "GET" && [
                     "/continuity/v2/hello", "/continuity/v2/catalog", "/continuity/v2/art"
                 ].contains(request.path)

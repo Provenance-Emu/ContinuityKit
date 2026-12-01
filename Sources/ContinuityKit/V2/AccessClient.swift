@@ -61,17 +61,17 @@ public struct ContinuityV2AccessClient: Sendable {
         guard challenge.expiresAt > Date() else { throw Failure.expired }
         let transcript = try ContinuityV2AuthTranscript(authID: challenge.authId, client: client, server: challenge.server,
                                                        nonce: challenge.nonce, scopes: requested, saveFormats: formats)
-        var sameOwner = false
+        var publishedSignature: Data?
         if let accountProof {
             do {
-                try await accountProof.publish(challenge: challenge, localIdentity: identity, app: client.app,
+                publishedSignature = try await accountProof.publishSignature(challenge: challenge, localIdentity: identity, app: client.app,
                                                scopes: requested, saveFormats: formats)
-                sameOwner = true
             } catch { try Task.checkCancellation() }
         }
         try Task.checkCancellation()
+        let signature = try publishedSignature ?? identity.signingKey.signature(for: transcript.bytes)
         let complete = try request("auth/complete", AuthComplete(authId: challenge.authId,
-                                   clientSignature: identity.signingKey.signature(for: transcript.bytes), sameOwner: sameOwner))
+                                   clientSignature: signature, sameOwner: publishedSignature != nil))
         var response = try await connection.sendAuthenticated(complete, peer: peer)
         while response.status == 202 {
             try Task.checkCancellation()

@@ -72,7 +72,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
     /// Resume into a caller-owned staging file outside importer paths. A caller must
     /// serialize access to this staging URL and publish it only after this returns.
     public func download(_ file: ContinuityV2TransferManifest.File, key: String, token: String, staging: URL,
-                         source: TransferSource? = nil, progress: @Sendable (UInt64) -> Void = { _ in }) async throws {
+                         source: TransferSource? = nil, progress: @escaping @Sendable (UInt64) -> Void = { _ in }) async throws {
         let manager = FileManager.default
         guard staging.isFileURL, file.sizeBytes <= UInt64(Int64.max) else { throw URLError(.badURL) }
         if !manager.fileExists(atPath: staging.path) {
@@ -97,46 +97,27 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
             if offset > 0 { headers["Range"] = "bytes=\(offset)-" }
             var query = ["key": key, "path": file.path]
             query["source"] = source?.rawValue
-            let (bytes, response) = try await open(.init(method: "GET", path: "/continuity/v2/file",
-                query: query, headers: headers))
-            defer { bytes.task.cancel() }
-            if response.statusCode == 416 || response.statusCode == 206 && (offset == 0 ||
-                response.value(forHTTPHeaderField: "Content-Range") != "bytes \(offset)-\(file.sizeBytes - 1)/\(file.sizeBytes)") {
+            let request = try urlRequest(.init(method: "GET", path: "/continuity/v2/file", query: query, headers: headers))
+            let sink = PeerFileSink(peer: peer, handle: handle, offset: offset, total: file.sizeBytes, progress: progress)
+            do {
+                try await sink.receive(request, configuration: session.configuration)
+            } catch PeerFileSink.Failure.invalidRange {
                 try handle.truncate(atOffset: 0)
                 offset = 0
                 if attempt == 2 { throw URLError(.badServerResponse) }
                 continue
             }
-            if response.statusCode == 200 {
-                offset = 0
-                try handle.truncate(atOffset: 0)
-            } else if response.statusCode != 206 { throw ContinuityV2AccessClient.Failure.httpStatus(response.statusCode) }
-            guard response.expectedContentLength == Int64(file.sizeBytes - offset) else { throw URLError(.badServerResponse) }
-            try handle.seek(toOffset: offset)
-            var buffer = Data()
-            for try await byte in bytes {
-                guard offset < file.sizeBytes else { throw URLError(.dataLengthExceedsMaximum) }
-                buffer.append(byte)
-                offset += 1
-                if buffer.count == 65536 {
-                    try handle.write(contentsOf: buffer)
-                    buffer.removeAll(keepingCapacity: true)
-                    progress(offset)
-                    try Task.checkCancellation()
-                }
-            }
-            try handle.write(contentsOf: buffer)
-            guard offset == file.sizeBytes else { throw URLError(.networkConnectionLost) }
+            try Task.checkCancellation()
             guard try ContinuityHash.sha256Hex(ofFileAt: staging) == file.sha256 else {
                 try handle.truncate(atOffset: 0)
                 throw URLError(.cannotDecodeContentData)
             }
-            progress(offset)
+            progress(file.sizeBytes)
             return
         }
     }
 
-    private func open(_ wire: ContinuityV2Request) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+    private func urlRequest(_ wire: ContinuityV2Request) throws -> URLRequest {
         guard Self.lanOrigin(origin), wire.path.hasPrefix("/continuity/v2/"),
               var components = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { throw URLError(.badURL) }
         components.path = wire.path
@@ -148,8 +129,13 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
         request.httpMethod = wire.method
         request.httpBody = wire.body
         for (key, value) in wire.headers { request.setValue(value, forHTTPHeaderField: key) }
+        return request
+    }
+
+    private func open(_ wire: ContinuityV2Request) async throws -> (URLSession.AsyncBytes, HTTPURLResponse) {
+        let request = try urlRequest(wire)
         let (bytes, result) = try await session.bytes(for: request)
-        guard let http = result as? HTTPURLResponse, http.url == url else {
+        guard let http = result as? HTTPURLResponse, http.url == request.url else {
             bytes.task.cancel()
             throw URLError(.badServerResponse)
         }
@@ -163,7 +149,7 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
     }
 }
 
-private final class PeerDelegate: NSObject, URLSessionTaskDelegate {
+private class PeerDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let peer: ContinuityV2AuthPeer
     init(peer: ContinuityV2AuthPeer) { self.peer = peer }
 
@@ -179,6 +165,92 @@ private final class PeerDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+/// One data task per file attempt. The session's serial delegate queue owns the
+/// offset and file writes. Cancellation waits for the final delegate callback
+/// before the calling task closes its file handle.
+private final class PeerFileSink: PeerDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    enum Failure: Error { case invalidRange }
+
+    private let handle: FileHandle
+    private let total: UInt64
+    private let progress: @Sendable (UInt64) -> Void
+    private var offset: UInt64
+    private var receivedHead = false
+    private var failure: Error?
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    init(peer: ContinuityV2AuthPeer, handle: FileHandle, offset: UInt64, total: UInt64,
+         progress: @escaping @Sendable (UInt64) -> Void) {
+        self.handle = handle
+        self.offset = offset
+        self.total = total
+        self.progress = progress
+        super.init(peer: peer)
+    }
+
+    func receive(_ request: URLRequest, configuration: URLSessionConfiguration) async throws {
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+        let task = session.dataTask(with: request)
+        // Install the continuation before allowing cancellation or any delegate callback.
+        queue.isSuspended = true
+        defer { session.finishTasksAndInvalidate() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                self.continuation = continuation
+                task.resume()
+                queue.isSuspended = false
+            }
+        } onCancel: { task.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            guard let http = response as? HTTPURLResponse, http.url == dataTask.originalRequest?.url else { throw URLError(.badServerResponse) }
+            switch http.statusCode {
+            case 200:
+                guard http.expectedContentLength == Int64(total) else { throw URLError(.badServerResponse) }
+                try handle.truncate(atOffset: 0)
+                offset = 0
+            case 206:
+                guard offset > 0, offset < total, http.expectedContentLength == Int64(total - offset),
+                      http.value(forHTTPHeaderField: "Content-Range") == "bytes \(offset)-\(total - 1)/\(total)" else { throw Failure.invalidRange }
+            case 416: throw Failure.invalidRange
+            default: throw ContinuityV2AccessClient.Failure.httpStatus(http.statusCode)
+            }
+            try handle.seek(toOffset: offset)
+            receivedHead = true
+            completionHandler(.allow)
+        } catch {
+            failure = error
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil else { return }
+        do {
+            guard receivedHead, UInt64(data.count) <= total - offset else { throw URLError(.dataLengthExceedsMaximum) }
+            try handle.write(contentsOf: data)
+            offset += UInt64(data.count)
+            progress(offset)
+        } catch {
+            failure = error
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let waiting = continuation
+        continuation = nil
+        if let error = failure ?? error { waiting?.resume(throwing: error) }
+        else if receivedHead && offset == total { waiting?.resume() }
+        else { waiting?.resume(throwing: URLError(.networkConnectionLost)) }
     }
 }
 #endif

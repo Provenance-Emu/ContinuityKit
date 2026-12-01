@@ -72,7 +72,18 @@ public struct ContinuityV2AccessClient: Sendable {
         try Task.checkCancellation()
         let complete = try request("auth/complete", AuthComplete(authId: challenge.authId,
                                    clientSignature: identity.signingKey.signature(for: transcript.bytes), sameOwner: sameOwner))
-        let token: ContinuityV2HostAuthorization.Token = try decode(await connection.sendAuthenticated(complete, peer: peer))
+        var response = try await connection.sendAuthenticated(complete, peer: peer)
+        while response.status == 202 {
+            try Task.checkCancellation()
+            guard challenge.expiresAt > Date() else { throw Failure.expired }
+            let retryHeader = response.headers.first { $0.key.caseInsensitiveCompare("Retry-After") == .orderedSame }?.value
+            let interval = max(1, retryHeader.flatMap(Int.init) ?? 1)
+            let remaining = challenge.expiresAt.timeIntervalSinceNow
+            guard Double(interval) < remaining else { throw Failure.expired }
+            try await Task.sleep(for: .seconds(interval))
+            response = try await connection.sendAuthenticated(complete, peer: peer)
+        }
+        let token: ContinuityV2HostAuthorization.Token = try decode(response)
         guard !token.token.isEmpty, token.expiresAt > Date(), Set(token.scopes).isSubset(of: scopes) else { throw Failure.invalidResponse }
         return token
     }

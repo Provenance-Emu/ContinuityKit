@@ -67,10 +67,12 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
         return try JSONDecoder().decode(T.self, from: response.body)
     }
 
+    public enum TransferSource: String, Sendable { case library, session }
+
     /// Resume into a caller-owned staging file outside importer paths. A caller must
     /// serialize access to this staging URL and publish it only after this returns.
     public func download(_ file: ContinuityV2TransferManifest.File, key: String, token: String, staging: URL,
-                         progress: @Sendable (UInt64) -> Void = { _ in }) async throws {
+                         source: TransferSource? = nil, progress: @Sendable (UInt64) -> Void = { _ in }) async throws {
         let manager = FileManager.default
         guard staging.isFileURL, file.sizeBytes <= UInt64(Int64.max) else { throw URLError(.badURL) }
         if !manager.fileExists(atPath: staging.path) {
@@ -93,8 +95,10 @@ public final class ContinuityV2PeerConnection: ContinuityV2AccessClient.Connecti
             }
             var headers = ["Authorization": "Bearer " + token, "Accept-Encoding": "identity"]
             if offset > 0 { headers["Range"] = "bytes=\(offset)-" }
+            var query = ["key": key, "path": file.path]
+            query["source"] = source?.rawValue
             let (bytes, response) = try await open(.init(method: "GET", path: "/continuity/v2/file",
-                query: ["key": key, "path": file.path], headers: headers))
+                query: query, headers: headers))
             defer { bytes.task.cancel() }
             if response.statusCode == 416 || response.statusCode == 206 && (offset == 0 ||
                 response.value(forHTTPHeaderField: "Content-Range") != "bytes \(offset)-\(file.sizeBytes - 1)/\(file.sizeBytes)") {

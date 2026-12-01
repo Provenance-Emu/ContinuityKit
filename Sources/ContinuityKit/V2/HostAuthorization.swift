@@ -77,6 +77,7 @@ public actor ContinuityV2HostAuthorization {
     private let policy: @Sendable (ContinuityV2AuthPeer) -> Policy
     private let now: @Sendable () -> Date
     private var exchanges: [String: Exchange] = [:]
+    private var recentAccountChecks: [(source: String, date: Date)] = []
     private var grants: [SHA256Digest: IssuedGrant] = [:]
 
     /// Policy must read current trust and sharing settings on every invocation.
@@ -114,7 +115,7 @@ public actor ContinuityV2HostAuthorization {
         return Challenge(authId: id, server: server, nonce: nonce, expiresAt: expiresAt)
     }
 
-    public func complete(authId: String, signature: Data) throws -> Completion {
+    public func complete(authId: String, signature: Data, checkAccount: Bool = false) throws -> Completion {
         let time = now()
         prune(at: time)
         guard var exchange = exchanges[authId] else { throw Failure.challengeExpired }
@@ -135,6 +136,11 @@ public actor ContinuityV2HostAuthorization {
                 exchanges[authId] = exchange
                 return .needsApproval(Approval(authId: authId, client: exchange.client, scopes: exchange.requested.sorted()))
             case .grant(let allowed):
+                if checkAccount {
+                    exchange.decision = .awaitingApproval(signature)
+                    exchanges[authId] = exchange
+                    return .needsApproval(Approval(authId: authId, client: exchange.client, scopes: exchange.requested.sorted()))
+                }
                 return try issue(authId: authId, exchange: exchange, allowed: allowed, at: time, requiresTrustedPolicy: true)
             }
         case .awaitingApproval(let accepted):
@@ -154,6 +160,16 @@ public actor ContinuityV2HostAuthorization {
         }
     }
 
+    func issueForTrustedPeer(authId: String, signature: Data) throws -> Token? {
+        let time = now()
+        prune(at: time)
+        guard let exchange = exchanges[authId], case .awaitingApproval(let accepted) = exchange.decision,
+              accepted == signature, case .grant(let scopes) = policy(exchange.client) else { return nil }
+        guard case .authorized(let token) = try issue(authId: authId, exchange: exchange, allowed: scopes, at: time,
+                                                     requiresTrustedPolicy: true) else { return nil }
+        return token
+    }
+
     /// Resolves a verified prompt. An empty grant records denial until expiry or collection.
     @discardableResult
     public func resolveApproval(authId: String, allowing scopes: Set<String>) -> Bool {
@@ -167,18 +183,40 @@ public actor ContinuityV2HostAuthorization {
     /// Attempt automatic approval only after verifying the peer's signature and the
     /// transport's server identity. The host supplies its enabled same-account scopes.
     /// A false result leaves the ordinary PIN approval path available.
+    func isAwaitingApproval(_ id: String) -> Bool {
+        prune(at: now())
+        guard let exchange = exchanges[id], case .awaitingApproval = exchange.decision else { return false }
+        if case .deny = policy(exchange.client) { return false }
+        return true
+    }
+
     public func resolveSameAccount(
         authId: String, proof: ContinuityV2PrivateAccountProof, allowing scopes: Set<String>
     ) async -> Bool {
         prune(at: now())
         guard !scopes.isEmpty, let exchange = exchanges[authId],
               case .awaitingApproval(let signature) = exchange.decision else { return false }
+        let time = now()
+        recentAccountChecks.removeAll { time.timeIntervalSince($0.date) >= 60 }
+        guard recentAccountChecks.count < 24,
+              recentAccountChecks.filter({ $0.source == exchange.source }).count < 4 else { return false }
+        recentAccountChecks.append((exchange.source, time))
         guard await proof.matches(client: exchange.client, server: server, signature: signature) else { return false }
         // CloudKit suspended this actor. resolveApproval rechecks expiry, revocation
         // and pending state, and complete rechecks live host policy before issuance.
         guard resolveApproval(authId: authId, allowing: scopes) else { return false }
         exchanges[authId]?.verifiedSameAccount = true
         return true
+    }
+
+    public func hasValidToken(_ token: String) -> Bool {
+        prune(at: now())
+        guard let issued = grants[SHA256.hash(data: Data(token.utf8))] else { return false }
+        switch policy(issued.grant.client) {
+        case .deny: return false
+        case .ask: return !issued.requiresTrustedPolicy
+        case .grant: return true
+        }
     }
 
     /// Checks a scoped bearer grant against live policy. The same peer may hold separate app grants.

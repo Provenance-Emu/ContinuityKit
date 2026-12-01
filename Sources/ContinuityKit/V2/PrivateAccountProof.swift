@@ -21,6 +21,14 @@ public struct ContinuityV2PrivateAccountProof: Sendable {
         scopes: [String],
         saveFormats: [String] = []
     ) async throws {
+        _ = try await publishSignature(challenge: challenge, localIdentity: localIdentity, app: app, scopes: scopes, saveFormats: saveFormats)
+    }
+
+    /// Return the exact signed proof stored in CloudKit for the wire completion.
+    func publishSignature(
+        challenge: ContinuityV2HostAuthorization.Challenge, localIdentity: ContinuityPeerIdentity,
+        app: String, scopes: [String], saveFormats: [String]
+    ) async throws -> Data {
         guard challenge.expiresAt > Date() else { throw ContinuityV2HostAuthorization.Failure.challengeExpired }
         let key = localIdentity.publicKeyData
         let client = ContinuityV2AuthPeer(
@@ -31,12 +39,14 @@ public struct ContinuityV2PrivateAccountProof: Sendable {
             nonce: challenge.nonce, scopes: scopes, saveFormats: saveFormats
         )
         let record = CKRecord(recordType: Self.recordType, recordID: Self.recordID(client: client, server: challenge.server))
-        record["signature"] = try localIdentity.signingKey.signature(for: transcript.bytes)
+        let signature = try localIdentity.signingKey.signature(for: transcript.bytes)
+        record["signature"] = signature
         // One slot per app pair and device key pair. A newer exchange can replace
         // the proof. A racing older exchange will require interactive approval.
         let result = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .changedKeys)
         guard let saved = result.saveResults[record.recordID] else { throw ContinuityV2HostAuthorization.Failure.denied }
         _ = try saved.get()
+        return signature
     }
 
     /// Host side. Failure, offline operation and concurrent replacement all fall back to PIN.

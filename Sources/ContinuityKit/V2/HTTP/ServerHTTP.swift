@@ -68,6 +68,7 @@ public struct ContinuityV2Response: Sendable, Equatable {
         case 401: "invalidToken"
         case 403: "denied"
         case 404: "unavailable"
+        case 410: "challengeExpired"
         case 416: "invalidRange"
         case 429: "rateLimited"
         default: "invalidRequest"

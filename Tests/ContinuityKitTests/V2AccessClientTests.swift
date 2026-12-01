@@ -58,7 +58,11 @@ final class V2AccessClientTests: XCTestCase {
 
     func testPairThenAuthorizeOverTheSelectedConnection() async throws {
         let (client, connection, display) = try fixture(trusted: true)
-        let paired = try await client.pair { _ in await display.code }
+        let paired = try await client.pair { label in
+            XCTAssertTrue(label.hasPrefix("icube · "))
+            return await display.code
+        }
+        XCTAssertEqual(paired.name, "icube · " + paired.pid.prefix(12))
         let token = try await client.authorize(peer: paired, scopes: ["browse"])
         XCTAssertEqual(token.scopes, ["browse"])
         let paths = await connection.authenticatedPaths

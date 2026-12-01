@@ -68,6 +68,7 @@ public actor ContinuityV2TransferRoutes {
     public func handle(_ request: ContinuityV2Request) async -> ContinuityV2Response {
         guard let header = request.header("Authorization"), header.hasPrefix("Bearer ") else { return .error(401, "token required") }
         let token = String(header.dropFirst(7))
+        guard await authorization.hasValidToken(token) else { return .error(401, "invalid token") }
         approved = approved.filter { $0.value.expires > .now }
         if request.path == "/continuity/v2/session" || request.path == "/continuity/v2/session/mint" {
             return await session(request, token: token)

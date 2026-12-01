@@ -25,6 +25,14 @@ public struct ContinuityV2CataloguePage: Codable, Sendable {
 public protocol ContinuityV2CatalogueProviding: Sendable {
     func catalogue() async throws -> (version: String, entries: [ContinuityV2CatalogueEntry])
     func artwork(for key: String) async throws -> (data: Data, contentType: String)?
+    /// Override with an indexed, live visibility lookup for large libraries.
+    func isArtworkShared(for key: String) async throws -> Bool
+}
+
+public extension ContinuityV2CatalogueProviding {
+    func isArtworkShared(for key: String) async throws -> Bool {
+        try await catalogue().entries.contains { $0.key == key && $0.hasArtwork }
+    }
 }
 
 public struct ContinuityV2CatalogueRoutes: Sendable {
@@ -49,14 +57,18 @@ public struct ContinuityV2CatalogueRoutes: Sendable {
         guard request.method == "GET" else { return .error(405, "GET required") }
         guard await canBrowse(request) else { return .error(401, "authorization required") }
         do {
-            let snapshot = try await provider.catalogue()
             let result: ContinuityV2Response
             switch request.path {
             case "/continuity/v2/catalog":
-                result = try page(request, version: snapshot.version, entries: snapshot.entries)
+                let systems = Set((request.query["systems"] ?? "").split(separator: ",").map(String.init))
+                guard !systems.isEmpty, let limit = Int(request.query["limit"] ?? String(Self.maxPageSize)),
+                      (1...Self.maxPageSize).contains(limit) else { return .error(400, "invalid systems or limit") }
+                let snapshot = try await provider.catalogue()
+                result = try page(request, version: snapshot.version, entries: snapshot.entries, systems: systems, limit: limit)
             case "/continuity/v2/art":
-                guard let key = request.query["key"], snapshot.entries.contains(where: { $0.key == key && $0.hasArtwork }),
-                      let image = try await provider.artwork(for: key) else { return .error(404, "artwork unavailable") }
+                guard let key = request.query["key"], !key.isEmpty else { return .error(400, "missing artwork key") }
+                guard try await provider.isArtworkShared(for: key),
+                      let image = try await provider.artwork(for: key), try await provider.isArtworkShared(for: key) else { return .error(404, "artwork unavailable") }
                 guard ["image/png", "image/jpeg", "image/webp", "image/heic", "image/gif"].contains(image.contentType) else {
                     return .error(404, "artwork unavailable")
                 }
@@ -74,10 +86,8 @@ public struct ContinuityV2CatalogueRoutes: Sendable {
         return await authorization.authorize(token: String(header.dropFirst(7)), requiring: "browse") != nil
     }
 
-    private func page(_ request: ContinuityV2Request, version: String, entries: [ContinuityV2CatalogueEntry]) throws -> ContinuityV2Response {
-        let systems = Set((request.query["systems"] ?? "").split(separator: ",").map(String.init))
-        guard !systems.isEmpty, let limit = Int(request.query["limit"] ?? String(Self.maxPageSize)),
-              (1...Self.maxPageSize).contains(limit) else { return .error(400, "invalid systems or limit") }
+    private func page(_ request: ContinuityV2Request, version: String, entries: [ContinuityV2CatalogueEntry],
+                      systems: Set<String>, limit: Int) throws -> ContinuityV2Response {
         let search = request.query["q"] ?? ""
         let filtered = entries.filter {
             systems.contains($0.identity.system) && (search.isEmpty || $0.identity.title.localizedCaseInsensitiveContains(search))

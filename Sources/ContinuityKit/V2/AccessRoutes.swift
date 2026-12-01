@@ -150,7 +150,7 @@ public actor ContinuityV2AccessRoutes {
                         approvalTail = body.authId
                         approvalTasks[body.authId] = Task { [weak self, authorization] in
                             await previous?.value
-                            if !Task.isCancelled, await authorization.isAwaitingApproval(body.authId) {
+                            if !Task.isCancelled, await authorization.isAwaitingApproval(body.authId), await self?.isAllowed(approval.client) == true {
                                 let scopes = await approveAccess(approval)
                                 if !Task.isCancelled { _ = await authorization.resolveApproval(authId: body.authId, allowing: scopes) }
                             }

@@ -141,8 +141,8 @@ public actor ContinuityV2TransferRoutes {
             return encoded(active.description)
         }
         guard request.method == "POST" else { return .error(405, "POST required") }
-        guard let data = request.body, let body = try? JSONDecoder().decode(MintRequest.self, from: data),
-              body.key == active.description.key else { return .error(409, "session changed", code: "sessionChanged") }
+        guard let data = request.body, let body = try? JSONDecoder().decode(MintRequest.self, from: data) else { return .error(400, "game key required") }
+        guard body.key == active.description.key else { return .error(409, "session changed", code: "sessionChanged") }
         let key = Key(token: SHA256.hash(data: Data(token.utf8)), game: body.key)
         guard !mintInProgress, approved[key] != nil || approved.count < 128 else { return .error(429, "mint busy") }
         mintInProgress = true
@@ -156,6 +156,7 @@ public actor ContinuityV2TransferRoutes {
                   transfer.manifest.files.allSatisfy({ file in
                       allowed(file.kind, include: ["saves"], grant: current) && transfer.files[file.path]?.isFileURL == true
                   }) else { return .error(403, "access revoked") }
+            guard approved[key] != nil || approved.count < 128 else { return .error(429, "too many active transfers") }
             approved[key] = Approved(origin: .session(active.id), transfer: transfer, expires: .now.advanced(by: .seconds(3600)))
             return encoded(transfer.manifest)
         } catch { return .error(500, "session unavailable") }

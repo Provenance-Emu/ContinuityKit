@@ -50,6 +50,8 @@ public enum ContinuityPeerSourceError: Error, Equatable {
     case unknownGame
     /// The peer's manifest does not start with a game file.
     case noGameFile
+    /// The manifest's file sizes add up to more than can be counted.
+    case invalidManifest
 }
 
 /// A nearby Continuity v2 peer as a `RemoteLibrarySource`.
@@ -119,14 +121,21 @@ public actor ContinuityPeerLibrarySource: RemoteLibrarySource {
         guard let entry = entries[game.sourceGameID] else { throw ContinuityPeerSourceError.unknownGame }
         progress(.preparing)
         let manifest = try await transfer.manifest(for: entry)
-        // Case-insensitive is the stricter check, and the default on iOS and tvOS volumes.
-        let files = try manifest.filesForTransfer(supportedKinds: Self.supportedKinds, caseSensitive: false)
+        let files = try manifest.filesForTransfer(supportedKinds: Self.supportedKinds,
+                                                  caseSensitive: Self.isCaseSensitive(directory))
         guard files.first?.kind == "game" else { throw ContinuityPeerSourceError.noGameFile }
+        // Sizes come from the peer: refuse a total that would overflow rather than trap.
+        var sum: UInt64 = 0
+        for file in files {
+            let (next, overflow) = sum.addingReportingOverflow(file.sizeBytes)
+            guard !overflow else { throw ContinuityPeerSourceError.invalidManifest }
+            sum = next
+        }
 
         let manager = FileManager.default
         let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-        let total = Double(max(files.reduce(UInt64(0)) { $0 + $1.sizeBytes }, 1))
+        let total = Double(max(sum, 1))
         var done: UInt64 = 0
         var urls: [URL] = []
         do {
@@ -135,7 +144,7 @@ public actor ContinuityPeerLibrarySource: RemoteLibrarySource {
                 try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let base = done
                 try await transfer.download(file, key: entry.key, to: url) { bytes in
-                    progress(.downloading(min(Double(base + bytes) / total, 1)))
+                    progress(.downloading(min((Double(base) + Double(bytes)) / total, 1)))
                 }
                 done += file.sizeBytes
                 urls.append(url)
@@ -145,6 +154,16 @@ public actor ContinuityPeerLibrarySource: RemoteLibrarySource {
             throw error
         }
         return FetchedGame(directory: folder, files: urls)
+    }
+
+    /// Unknown counts as case-insensitive, the stricter check and the iOS and tvOS default.
+    static func isCaseSensitive(_ directory: URL) -> Bool {
+        var probe = directory
+        while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
+            probe.deleteLastPathComponent()
+        }
+        let values = try? probe.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        return values?.volumeSupportsCaseSensitiveNames ?? false
     }
 
     static func game(from entry: ContinuityV2CatalogueEntry, source: LibrarySourceID) -> LibraryGame {

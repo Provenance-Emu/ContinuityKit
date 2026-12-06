@@ -168,6 +168,23 @@ final class ContinuityPeerLibrarySourceTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
     }
 
+    func testOverflowingManifestSizesAreRefused() async throws {
+        let huge = ContinuityV2TransferManifest.File(path: "a.gba", kind: "game", sizeBytes: .max, sha256: gameSHA,
+                                                     required: true)
+        let more = ContinuityV2TransferManifest.File(path: "b.gba", kind: "game", sizeBytes: 1, sha256: gameSHA,
+                                                     required: false)
+        let source = ContinuityPeerLibrarySource(record: try record(), name: "Peer",
+                                                 catalogue: StubCatalogue(json: pageJSON),
+                                                 transfer: StubTransfer(files: [huge, more]))
+        let game = try await source.page(CatalogueQuery(), after: nil).games[0]
+        do {
+            _ = try await source.fetch(game, into: FileManager.default.temporaryDirectory) { _ in }
+            XCTFail("expected invalidManifest")
+        } catch let error as ContinuityPeerSourceError {
+            XCTAssertEqual(error, .invalidManifest)
+        }
+    }
+
     func testUnlistedGameIsUnknown() async throws {
         let source = ContinuityPeerLibrarySource(record: try record(), name: "Peer",
                                                  catalogue: StubCatalogue(json: pageJSON),

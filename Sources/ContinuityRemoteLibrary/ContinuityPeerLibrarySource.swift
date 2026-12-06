@@ -111,6 +111,7 @@ public actor ContinuityPeerLibrarySource: RemoteLibrarySource {
         case .unchanged: return .notModified
         case .missing: return ArtworkResult.none
         case let .image(data, etag): return .image(data, etag: etag)
+        @unknown default: return ArtworkResult.none
         }
     }
 

@@ -8,8 +8,10 @@ discovery and library browse. Used by iFly; documented with the other shared pac
 .package(url: "https://github.com/Provenance-Emu/ContinuityKit.git", .upToNextMajor(from: "1.0.3"))
 ```
 
-Two products: `ContinuityKit`, and `ContinuityKitTesting` with support code for a
-consumer's tests. Run `swift test` to verify the package.
+Three products: `ContinuityKit`; `ContinuityKitTesting`, with support code for a
+consumer's tests; and `ContinuityRemoteLibrary`, whose `ContinuityPeerLibrarySource` shows a
+nearby Continuity v2 peer as one more source in the shared PVRemoteLibrary browser. From 2.0 the
+package needs iOS and tvOS 17, macOS 14 and watchOS 10, like PVRemoteLibrary. Run `swift test` to verify the package.
 
 iFly uses ContinuityKit 1.x, and iCube uses PVContinuity 1.x. Provenance implements
 both peer protocols in its own PVLibrarySharing package. The proposed shared destination

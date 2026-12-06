@@ -33,4 +33,4 @@ jobs:
       version: ${{ inputs.version }}
       ref: ${{ inputs.ref }}
       dry_run: ${{ inputs.dry_run }}
-      modules: ContinuityKit ContinuityKitTesting
+      modules: ContinuityKit ContinuityKitTesting ContinuityRemoteLibrary

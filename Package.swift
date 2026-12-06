@@ -27,6 +27,9 @@ let libraryTypeFor: (String) -> Product.Library.LibraryType? = { module in
     prebuilt.contains(module) ? nil : libraryType
 }
 
+let remoteLibrary: Target.Dependency = .product(name: "PVRemoteLibrary", package: "PVRemoteLibrary")
+let systems: Target.Dependency = .product(name: "PVSystems", package: "PVSystems")
+
 let sourceTargets: [Target] = [
     // ZIPFoundation is an `internal import`: it is linked inside ContinuityKit's framework
     // and stays out of its Swift interface, so a release needs no ZIPFoundation package.
@@ -41,11 +44,20 @@ let sourceTargets: [Target] = [
     module(.target(
         name: "ContinuityKitTesting",
         dependencies: ["ContinuityKit"]
+    )),
+    // A nearby peer as one more source in the shared PVRemoteLibrary browser.
+    module(.target(
+        name: "ContinuityRemoteLibrary",
+        dependencies: ["ContinuityKit", remoteLibrary, systems]
     ))
 ] + (buildingRelease ? [] : [
     .testTarget(
         name: "ContinuityKitTests",
         dependencies: ["ContinuityKit", "ContinuityKitTesting"]
+    ),
+    .testTarget(
+        name: "ContinuityRemoteLibraryTests",
+        dependencies: ["ContinuityRemoteLibrary", "ContinuityKit", remoteLibrary, systems]
     )
 ])
 
@@ -56,33 +68,47 @@ let binaryTargets: [Target] = binaryRelease.map { release in
             url: "https://github.com/Provenance-Emu/ContinuityKit/releases/download/\(release.version)/\(module).xcframework.zip",
             checksum: checksum
         )
-    }
+    } + [
+        // A binary target cannot declare dependencies: this carries the packages the
+        // prebuilt ContinuityRemoteLibrary framework links against.
+        .target(name: "ContinuityRemoteLibraryDependencies", dependencies: [remoteLibrary, systems],
+                path: "Sources/RemoteLibraryBinaryDependencies")
+    ]
 } ?? []
 
 let package = Package(
     name: "ContinuityKit",
     platforms: [
-        .iOS(.v16),
-        .tvOS(.v16),
-        .watchOS(.v9),
-        .macOS(.v13),
+        // 2.0 follows PVRemoteLibrary and PVSystems, which need iOS and tvOS 17.
+        .iOS(.v17),
+        .tvOS(.v17),
+        .watchOS(.v10),
+        .macOS(.v14),
         .macCatalyst(.v17),
         .visionOS(.v1)
     ],
     // Product names are the same in both modes, so consumers never change.
     products: buildFromSource ? [
         .library(name: "ContinuityKit", type: libraryTypeFor("ContinuityKit"), targets: ["ContinuityKit"]),
-        .library(name: "ContinuityKitTesting", type: libraryTypeFor("ContinuityKitTesting"), targets: ["ContinuityKitTesting"])
+        .library(name: "ContinuityKitTesting", type: libraryTypeFor("ContinuityKitTesting"), targets: ["ContinuityKitTesting"]),
+        .library(name: "ContinuityRemoteLibrary", type: libraryTypeFor("ContinuityRemoteLibrary"),
+                 targets: ["ContinuityRemoteLibrary"])
     ] : [
         .library(name: "ContinuityKit", targets: ["ContinuityKit"]),
-        .library(name: "ContinuityKitTesting", targets: ["ContinuityKitTesting", "ContinuityKit"])
+        .library(name: "ContinuityKitTesting", targets: ["ContinuityKitTesting", "ContinuityKit"]),
+        .library(name: "ContinuityRemoteLibrary",
+                 targets: ["ContinuityRemoteLibrary", "ContinuityKit", "ContinuityRemoteLibraryDependencies"])
     ],
-    dependencies: buildFromSource ? [
+    dependencies: [
+        // Versioned releases with prebuilt frameworks, needed in both modes.
+        .package(url: "https://github.com/Provenance-Emu/PVRemoteLibrary.git", from: "0.3.5"),
+        .package(url: "https://github.com/Provenance-Emu/PVSystems.git", from: "1.0.4")
+    ] + (buildFromSource ? [
         // .iflypkg archives (share-sheet / AirDrop transport). Same pin as the app.
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", .upToNextMajor(from: "0.9.20")),
         .package(url: "https://github.com/adam-fowler/swift-srp.git", exact: "2.4.1"),
         .package(url: "https://github.com/apple/swift-certificates.git", from: "1.10.0")
-    ] : [],
+    ] : []),
     targets: buildFromSource ? sourceTargets : binaryTargets,
     swiftLanguageModes: [.v6]
 )

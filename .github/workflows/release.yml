@@ -3,7 +3,13 @@ name: Release XCFramework
 # Cuts a release: builds the XCFramework, then tags a commit whose Package.swift points
 # at it. Tags are made here, not pushed by hand: a hand-pushed tag has no binary and
 # builds from source. https://github.com/Provenance-Emu/.github/blob/main/docs/xcframework-releases.md
+#
+# Every merge to main releases the next patch version, five minutes after the last
+# merge; merges that ship nothing (CI, docs, tests) do not release. Run it by hand
+# for a minor or major version.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       version:
@@ -26,11 +32,12 @@ permissions:
 
 jobs:
   release:
-    uses: Provenance-Emu/.github/.github/workflows/release-xcframework.yml@bd805e8c4967d9bd5963281be39e2ac30bed2e8f
+    uses: Provenance-Emu/.github/.github/workflows/release-xcframework.yml@1040c2be1ab481dd49b4924c2e3c6b5cb2cfb97a
     permissions:
       contents: write
     with:
       version: ${{ inputs.version }}
-      ref: ${{ inputs.ref }}
-      dry_run: ${{ inputs.dry_run }}
+      ref: ${{ inputs.ref || github.sha }}
+      dry_run: ${{ inputs.dry_run || false }}
+      settle_minutes: 5
       modules: ContinuityKit ContinuityKitTesting ContinuityRemoteLibrary

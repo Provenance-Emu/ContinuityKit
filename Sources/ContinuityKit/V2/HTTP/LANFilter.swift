@@ -117,6 +117,15 @@ public enum LANFilter {
         return result
     }
 
+    /// Read the kernel hostname without Foundation host resolution on the caller's
+    /// thread. Invalid names are ignored by the same Bonjour validation as before.
+    public static func localHostName() -> String? {
+        var bytes = [CChar](repeating: 0, count: 256)
+        guard gethostname(&bytes, bytes.count) == 0,
+              let end = bytes.firstIndex(of: 0), end > 0 else { return nil }
+        return String(bytes: bytes[..<end].map { UInt8(bitPattern: $0) }, encoding: .utf8)
+    }
+
     /// Base URLs a peer can reach this device on (`u0..u3`): IPv4 addresses
     /// on Wi-Fi/Ethernet first, then the `<host>.local` name. The name is what
     /// works over router-less peer-to-peer Wi-Fi, which has no IPv4 address
@@ -124,7 +133,7 @@ public enum LANFilter {
     public static func baseURLs(
         port: UInt16,
         interfaces: [LocalInterfaceAddress] = currentInterfaces(),
-        hostName: String? = ProcessInfo.processInfo.hostName,
+        hostName: String? = LANFilter.localHostName(),
         limit: Int = 4,
         useTLS: Bool = false
     ) -> [URL] {

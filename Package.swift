@@ -6,7 +6,7 @@ import PackageDescription
 // `main` always builds from source. The release workflow fills this in on the tagged
 // commit only, so it stays `nil` on every branch.
 // Set PV_BUILD_FROM_SOURCE=1 to build a tagged version from source instead.
-let binaryRelease: (version: String, checksums: [String: String])? = nil
+let binaryRelease: (version: String, checksums: [String: String])? = ("2.0.1", ["ContinuityKit": "4eb2021c78e928c37529452cfb23a88cfc4435129926a49f97f1de5a086b3d01", "ContinuityKitTesting": "1e913d6ab6f6e67f2ea5c54c5e50411bba90e1e62a2911bf5de36a79ea4ead2c", "ContinuityRemoteLibrary": "e3a05498fbec0fb7f6511778d9ab52aded70781a1787cbe49f7c4b494329a85f"])
 
 let environment = ProcessInfo.processInfo.environment
 let buildFromSource = binaryRelease == nil || environment["PV_BUILD_FROM_SOURCE"] != nil

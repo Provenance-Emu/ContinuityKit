@@ -153,6 +153,9 @@ public actor ContinuityV2AccessRoutes {
                             if !Task.isCancelled, await authorization.isAwaitingApproval(body.authId), await self?.isAllowed(approval.client) == true {
                                 let scopes = await approveAccess(approval)
                                 if !Task.isCancelled { _ = await authorization.resolveApproval(authId: body.authId, allowing: scopes) }
+                            } else if !Task.isCancelled {
+                                // Policy changed while queued. Finish this exchange even if it changes back.
+                                _ = await authorization.resolveApproval(authId: body.authId, allowing: [])
                             }
                             await self?.finishedApproval(body.authId)
                         }

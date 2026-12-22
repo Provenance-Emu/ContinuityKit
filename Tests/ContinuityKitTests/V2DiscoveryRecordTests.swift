@@ -10,6 +10,16 @@ final class V2DiscoveryRecordTests: XCTestCase {
         return try String(contentsOf: file, encoding: .utf8).split(separator: "\n").map { Data($0.utf8) }
     }
 
+    #if canImport(Network) && !os(watchOS)
+    func testGenericBonjourNamesUseStablePeerLabel() throws {
+        let record = try XCTUnwrap(ContinuityV2DiscoveryRecord(txtItems: fixture("ifly")))
+        let suffix = record.peerID.prefix(6)
+        XCTAssertEqual(record.bonjourService(name: "iPad").name, "iPad · \(suffix)")
+        XCTAssertEqual(record.bonjourService(name: "Provenance on iPad").name, "Provenance on iPad · \(suffix)")
+        XCTAssertEqual(record.bonjourService(name: "Den").name, "Den")
+    }
+    #endif
+
     func testPublishedAdvertisements() throws {
         let ifly = try XCTUnwrap(ContinuityV2DiscoveryRecord(txtItems: fixture("ifly")))
         XCTAssertEqual(ifly.app, .ifly)

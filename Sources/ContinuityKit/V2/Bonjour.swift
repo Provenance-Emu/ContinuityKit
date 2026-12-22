@@ -24,7 +24,12 @@ extension ContinuityV2DiscoveryRecord {
             data.append(UInt8(item.count))
             data.append(item)
         }
-        return NWListener.Service(name: name, type: Self.serviceType, domain: "local.", txtRecord: data)
+        // Generic device names collide on a LAN. Keep custom names intact and
+        // distinguish generic ones before Bonjour assigns a transient number.
+        let genericNames = ["iPad", "iPhone", "Mac", "Apple TV"]
+        let generic = genericNames.contains(name) || genericNames.contains { name == "Provenance on \($0)" }
+        let label = generic ? "\(name) · \(peerID.prefix(6))" : name
+        return NWListener.Service(name: label, type: Self.serviceType, domain: "local.", txtRecord: data)
     }
 }
 

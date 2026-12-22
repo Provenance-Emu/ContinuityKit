@@ -158,7 +158,10 @@ public actor ContinuityV2AccessRoutes {
                         }
                     }
                 }
-                if approvalTasks[body.authId] != nil {
+                // A poll can observe .pending just before the approval finishes and
+                // removes its task while this actor is suspended in complete().
+                // Let the next poll collect that decision instead of demanding a PIN.
+                if approveAccess != nil {
                     return .json(Data(#"{"status":"pending"}"#.utf8), status: 202, headers: ["Retry-After": "1"])
                 }
                 return .error(401, "pairing required")

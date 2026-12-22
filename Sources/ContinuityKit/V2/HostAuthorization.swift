@@ -146,6 +146,10 @@ public actor ContinuityV2HostAuthorization {
             }
         case .awaitingApproval(let accepted):
             guard signature == accepted else { throw Failure.denied }
+            if case .deny = policy(exchange.client) {
+                exchanges[authId] = nil
+                throw Failure.denied
+            }
             return .pending
         case .approved(let accepted, let allowed):
             guard signature == accepted else { throw Failure.denied }

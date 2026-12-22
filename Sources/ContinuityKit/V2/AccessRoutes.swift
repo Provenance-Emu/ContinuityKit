@@ -153,12 +153,18 @@ public actor ContinuityV2AccessRoutes {
                             if !Task.isCancelled, await authorization.isAwaitingApproval(body.authId), await self?.isAllowed(approval.client) == true {
                                 let scopes = await approveAccess(approval)
                                 if !Task.isCancelled { _ = await authorization.resolveApproval(authId: body.authId, allowing: scopes) }
+                            } else if !Task.isCancelled {
+                                // Policy changed while queued. Finish this exchange even if it changes back.
+                                _ = await authorization.resolveApproval(authId: body.authId, allowing: [])
                             }
                             await self?.finishedApproval(body.authId)
                         }
                     }
                 }
-                if approvalTasks[body.authId] != nil {
+                // A poll can observe .pending just before the approval finishes and
+                // removes its task while this actor is suspended in complete().
+                // Let the next poll collect that decision instead of demanding a PIN.
+                if approveAccess != nil {
                     return .json(Data(#"{"status":"pending"}"#.utf8), status: 202, headers: ["Retry-After": "1"])
                 }
                 return .error(401, "pairing required")

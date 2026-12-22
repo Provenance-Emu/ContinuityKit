@@ -1,4 +1,5 @@
 import CryptoKit
+import os
 import Foundation
 import XCTest
 import ContinuityKit
@@ -50,6 +51,24 @@ final class V2HostAuthorizationTests: XCTestCase {
         await host.revoke(peerID: client.pid)
         let revoked = await host.authorize(token: token.token, requiring: "browse")
         XCTAssertNil(revoked)
+    }
+
+    func testBlockWhileAwaitingApprovalStopsPolling() async throws {
+        let blocked = OSAllocatedUnfairLock(initialState: false)
+        let key = Curve25519.Signing.PrivateKey()
+        let host = ContinuityV2HostAuthorization(server: peer(.init(), app: "provenance"), policy: { _ in
+            blocked.withLock { $0 } ? .deny : .ask
+        })
+        let (challenge, signature) = try await signedChallenge(host: host, client: peer(key, app: "ifly"), key: key)
+        guard case .needsApproval = try await host.complete(authId: challenge.authId, signature: signature) else {
+            return XCTFail("Expected approval")
+        }
+        blocked.withLock { $0 = true }
+        do {
+            _ = try await host.complete(authId: challenge.authId, signature: signature)
+            XCTFail("A blocked peer must stop polling")
+        } catch ContinuityV2HostAuthorization.Failure.denied {}
+        await assertChallengeExpired(host, id: challenge.authId, signature: signature)
     }
 
     func testRevocationInvalidatesPendingApproval() async throws {

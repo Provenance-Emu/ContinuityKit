@@ -43,17 +43,30 @@ private actor LocalAccessConnection: ContinuityV2AccessClient.Connection {
 }
 
 final class V2AccessClientTests: XCTestCase {
-    private func fixture(trusted: Bool) throws -> (ContinuityV2AccessClient, LocalAccessConnection, PairingDisplay) {
+    private func fixture(
+        trusted: Bool,
+        approval: (@Sendable (ContinuityV2HostAuthorization.Approval) async -> Set<String>)? = nil
+    ) throws -> (ContinuityV2AccessClient, LocalAccessConnection, PairingDisplay) {
         let host = ContinuityPeerIdentity(name: "TV")
         let display = PairingDisplay()
         let routes = ContinuityV2AccessRoutes(identity: host, app: "icube", sharingEnabled: { true },
             policy: { _ in trusted ? .grant(["browse"]) : .ask }, approvePairing: { _ in true },
-            displayPIN: { _, pin in await display.show(pin) }, savePeer: { _ in })
+            displayPIN: { _, pin in await display.show(pin) }, savePeer: { _ in }, approveAccess: approval)
         let peer = ContinuityV2AuthPeer(pid: ContinuityV2AuthPeer.peerID(for: host.publicKeyData),
                                         app: "icube", name: host.name, publicKey: host.publicKeyData)
         let record = try XCTUnwrap(ContinuityV2DiscoveryRecord(app: .icube, peerID: peer.pid))
         let connection = LocalAccessConnection(routes: routes, server: peer)
         return (.init(connection: connection, identity: .init(name: "Phone"), app: .ifly, remote: record), connection, display)
+    }
+
+    func testBrowseApprovalIsCollectedWithoutPIN() async throws {
+        let (client, connection, _) = try fixture(trusted: false) { Set($0.scopes) }
+        let token = try await client.authorize(peer: connection.server, scopes: ["browse"])
+        XCTAssertEqual(token.scopes, ["browse"])
+        let paths = await connection.authenticatedPaths
+        XCTAssertEqual(paths, [
+            "/continuity/v2/auth/start", "/continuity/v2/auth/complete", "/continuity/v2/auth/complete"
+        ])
     }
 
     func testPairThenAuthorizeOverTheSelectedConnection() async throws {

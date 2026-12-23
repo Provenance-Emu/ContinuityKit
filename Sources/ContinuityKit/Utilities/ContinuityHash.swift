@@ -12,7 +12,10 @@ import Foundation
         defer { try? handle.close() }
         var hasher = SHA256()
         while true {
-            guard let chunk = try handle.read(upToCount: 1_048_576), !chunk.isEmpty else { break }
+            // FileHandle can autorelease each read until the caller returns.
+            // Keep temporary allocations bounded even for multi-disc transfers.
+            let data = try autoreleasepool { try handle.read(upToCount: 1_048_576) }
+            guard let chunk = data, !chunk.isEmpty else { break }
             hasher.update(data: chunk)
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
